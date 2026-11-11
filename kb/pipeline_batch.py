@@ -346,9 +346,6 @@ def round_key() -> tuple[str, str]:
     `unsure` 那一档,不冒充任何一次抓取。置位是安全的那一边:`running` 和 `batch` 在
     同一把锁里一起写下、工作线程才启动(`pipeline.start_pipeline`、`pipeline_retry`),
     收尾只在 `_end_run` 里放下它,所以它严格包着全部阶段。
-
-    (第 4 轮一度把这条算法单独抽成 `round_key_of`,供读开工标记的那一侧还原身份;
-    第 5 轮审查证伪了「标记能当参与证据」那条,那个消费方跟着没了,算法折回这一处。)
     """
     if not ps._state.get("running"):
         return ("", "")

@@ -15,7 +15,9 @@
 // **从 tests/daily_probe.mjs 拆出来只因为行数**(那边到了 700 行上限),摆法和
 // 判据原样搬过来、共用同一次页面会话。后端那一侧的不变量在
 // tests/test_daily_carried.py(`gain` 那四条)、tests/test_fetch_rounds.py、
-// tests/test_fetch_receipt.py 与 tests/test_fetch_identity.py。
+// tests/test_fetch_receipt.py 与 tests/test_fetch_identity.py;「不可确认」与
+// 「至少」那两档从哪来在 tests/test_fetch_faults.py、tests/test_fetch_broken.py、
+// tests/test_fetch_legacy.py。
 export async function checkNewContentCount({ evalJs, waitFor, check }) {
   const line = `document.getElementById('daily-new-count')`;
   const tip = `document.getElementById('daily-gen').title`;

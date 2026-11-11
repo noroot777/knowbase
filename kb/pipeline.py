@@ -169,7 +169,7 @@ def _one_source_inline(stages: list[str], crawl_filter: dict | None, owner: str,
             try:
                 _run_crawl(crawl_filter)
             except NoEvidence as exc:
-                # 抓取那道闸拦住了(两处参与证据都记不下,见
+                # 抓取那道闸拦住了(这一轮在账本上登记不上,见
                 # `fetch_rounds.open_round`)。**抛要照抛** —— 后面的导出阶段才是
                 # 真会往 vault 落文章的那一步;但原因要先写进阶段卡片,不然用户
                 # 只看到收尾补的那句「流程中断,未完成」(`_end_run` 只改
@@ -410,10 +410,7 @@ def start_pipeline(stages: list[str] | None = None,
         begun = {"run_id": new_run_id(), "seq_gen": _SEQ_GEN,
                  "started_at": _now(), "run_kind": "sync"}
         planned = [s for s in STAGES if s in wanted]
-        # **标记那一笔只带这一轮运行自己的身份。** 第 4 轮一度还往里塞这次抓取的
-        # 业务身份(`batch`)和「这一轮抓不抓」,让当日账本把它当第三处参与证据 ——
-        # 第 5 轮审查证伪了那条(它正常收尾就被清掉、下一次起跑又被这里覆盖,
-        # 理由在 `pipeline_open.mark`),所以那两样不再传。
+        # 标记那一笔只带这一轮运行自己的身份(理由在 `pipeline_open.mark`)。
         err = mark_open(begun)
         if err:
             return no(err)

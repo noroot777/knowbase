@@ -623,8 +623,7 @@ def start_retry_failed() -> tuple[bool, str]:
         begun = {"run_id": new_run_id(), "seq_gen": _SEQ_GEN,
                  "started_at": _now(), "run_kind": "retry"}
         planned = [s for s in STAGES if card[s]]
-        # **标记那一笔只带这一轮运行自己的身份**(和普通起跑同一处对称:第 4 轮往里
-        # 塞过抓取身份,第 5 轮审查证伪了那条,理由在 `pipeline_open.mark`)。
+        # 标记那一笔只带这一轮运行自己的身份(理由在 `pipeline_open.mark`)。
         err = mark_open(begun)
         if err:
             return False, err

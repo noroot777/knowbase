@@ -327,7 +327,7 @@ tmp46wyj0o2，另两个为 kb-legacy-race-fjbsodel、kb-legacy-race-2iwre8l_（�
   `ps_lines` 就是这三道,**别为了「省一行」把第一行挪走**。
 - **残留(本轮没动,属别的块):`kb/` 下还有 16 处 `open()`/`read_text()`/`write_text()`
   不带 `encoding=`。** 其中锁文件那几处(`maintenance.py`、`pipeline_failures.py`、
-  `fetch_rounds.py`、`llm.py`)只用来加锁、从不当文本读写,无所谓;要紧的是
+  `llm.py`)只用来加锁、从不当文本读写,无所谓;要紧的是
   `config.py`、`daily_carry.py`、`feeds/registry.py`、`feeds/cdp_attach.py`、
   `feeds/x_login_import.py` 那几处。**`PYTHONUTF8=1` 把它们盖住了**,所以走这个入口是
   安全的;但**绕开入口直接跑**(`uv run kb index` 之类)还会踩。治本是给那些调用加
@@ -424,8 +424,7 @@ tmp46wyj0o2，另两个为 kb-legacy-race-fjbsodel、kb-legacy-race-2iwre8l_（�
   **一开跑就被掀翻**。这一条是「凡是会说话的程序都不许调用」那个形态最直白的样子,
   也是 `Invoke-NativeLive` 必须存在的理由。
 - **`LOCK_UN` 没人覆盖**,是反向验证当场发现的:`maintenance_lock` 靠 `fh.close()` 释放,
-  压根不调 `LOCK_UN`,所以把 `LOCK_UN` 整个改坏、维护锁那几条用例照样全绿。显式用它的是
-  `kb.fetch_rounds`(水位文件),坏了的后果是一个进程攥着不放、后面每一轮抓取都在等锁。
+  压根不调 `LOCK_UN`,所以把 `LOCK_UN` 整个改坏、维护锁那几条用例照样全绿。
 
 ## 实测:整条起停链路
 

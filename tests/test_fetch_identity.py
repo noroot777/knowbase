@@ -9,8 +9,8 @@ tooltip 上那句分解靠的就是这三档。它们在每天都走到的那条
 而那一档在存量库上是绝大多数。
 
 回执本身(谁交的、交不出来怎么办、取材范围怎么筛)在 tests/test_fetch_receipt.py;
-账本本体与恢复协议在 tests/test_fetch_rounds.py;前端那几种说法在
-tests/daily_probe.mjs。
+账本本体在 tests/test_fetch_rounds.py,写不上时怎么降级在 tests/test_fetch_faults.py;
+前端那几种说法在 tests/daily_probe.mjs。
 """
 import unittest
 from contextlib import contextmanager
@@ -24,7 +24,7 @@ from tests.fetch_rounds_fixture import BOOK, T, _Base, _Fake
 
 
 class WhichRoundActuallyCaughtItTests(_Base):
-    """**这一组是本任务的要害**:「这一次新抓到的」和「补导之前抓到的」分得开。
+    """「这一次新抓到的」和「补导之前抓到的」分得开。
 
     两个数在补导场景下必然不等,而 tooltip 上那个 `added` 报的是前者加后者
     (「这次同步之后日报能多拿到多少」,仓库主人定的口径)。分解不是装饰:远端
@@ -83,7 +83,7 @@ class WhichRoundActuallyCaughtItTests(_Base):
                          self._split())
 
     def test_the_breakdown_survives_a_replay_of_the_same_receipt(self):
-        """同一份回执记两遍(fsync 失败后重试、两条通道各报一次):分解不翻倍。
+        """同一份回执记两遍(写不上之后重交、两条通道各报一次):分解不翻倍。
 
         并集按内容身份取,抓取身份跟着那一条走 —— 存成三个计数器的话这里会
         变成 2/2/0。"""
@@ -181,10 +181,10 @@ class TheRealExporterReportsOnlyFreshFilesTests(_Base):
         self.assertEqual('batch-found-it', next(iter(got)).fetch_id)
 
     def test_an_item_from_an_earlier_round_is_carried_not_freshly_caught(self):
-        """**这一条是本任务的要害**:昨天那一轮抓到的条目,今天这一轮才导出 ——
-        账本该说「这 1 条是补导的」,而不是「今天新抓到 1 条」。
+        """昨天那一轮抓到的条目,今天这一轮才导出 —— 账本该说「这 1 条是补导
+        的」,而不是「今天新抓到 1 条」。
 
-        旧实现压根分不出来:回执里只有路径,两种情形长得一模一样。远端今天一条
+        回执里只有路径的话两种情形长得一模一样,分不出来。远端今天一条
         新内容都没发,按钮却写「+1 条新抓到」,用户照着它再花一次模型钱。"""
         with self._round('batch-yesterday'):
             self.reg.put_items(self.source, self._entry())
@@ -282,15 +282,15 @@ class TheRealExporterReportsOnlyFreshFilesTests(_Base):
 
     def test_a_file_that_landed_stays_in_the_receipt_when_the_confirm_fails(self):
         """md 已经替换进 vault、随后 `feed_items` 那次确认失败 —— 这一篇必须留在
-        回执里(第 1 轮审查实测)。
+        回执里。
 
-        旧判据是「两道都要卡」(文件落了 + 入库确认也成了),于是确认那一下的异常
-        被接成逐项错误、回执照旧返回一个看着**确定**的空集;而那时重导时它已经
-        不算新文件,这一篇**永远**补不回账(实测:vault 多了 1 篇,tooltip 永久写
-        「0 条」且自称确定,刷新和重试都纠不回来)。
+        判据要是「两道都要卡」(文件落了 + 入库确认也成了),确认那一下的异常被
+        接成逐项错误、回执照旧返回一个看着**确定**的空集;而重导时它已经不算
+        新文件,这一篇**永远**补不回账(vault 多了 1 篇,tooltip 永久写「0 条」且
+        自称确定,刷新和重试都纠不回来)。
 
         反过来钉一边:确认没写上 `path`,可那篇 md 已经在 vault 里了 —— 恢复之后
-        重导**不许再报一次**它(判据的另一半,F1),而第一份回执里的那一条照旧留在
+        重导**不许再报一次**它(判据的另一半),而第一份回执里的那一条照旧留在
         账本里。
         """
         fetch_rounds.open_round('batch-confirm', T('2026-09-29 09:00'))
@@ -315,10 +315,10 @@ class TheRealExporterReportsOnlyFreshFilesTests(_Base):
                          fetch_rounds.today(T('2026-09-29 09:00')))
 
     def test_a_landed_file_is_not_a_fresh_catch_again_in_the_next_round(self):
-        """**审查实测的那一条(F1)**:第一次同步落了文件、随后那次入库确认
-        失败;第二次同步远端一篇新的都没有 —— 它不许再被算成这一次的新增。
+        """第一次同步落了文件、随后那次入库确认失败;第二次同步远端一篇新的都
+        没有 —— 它不许再被算成这一次的新增。
 
-        实测的旧末态:判据只看 `feed_items.path`,而确认失败时那一格还空着,于是
+        判据只看 `feed_items.path` 的话:确认失败时那一格还空着,于是
         **换一个业务身份**重导同一篇又满足「头一回落进 vault」,账本的轮内并集管不到
         另一轮 —— tooltip 写「第 2 次抓取 · +1 条」,提示语还说这 1 篇是这一次才补导
         进来的,而 vault 里的文件集合和字节一个都没变。用户照着那个数再花一次模型钱。

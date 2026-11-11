@@ -2,9 +2,8 @@
 """跨平台文件锁:`kb.filelock` 是唯一的入口,谁也不许再直接 `import fcntl`。
 
 **为什么要有这一份。** `fcntl` 是 POSIX-only 的标准库模块,Windows 上压根没有。
-而 `kb.server` 的 import 链上有 6 个模块在**顶层**写着 `import fcntl`
-(maintenance、pipeline_failures、fetch_rounds、daily_carry、feeds/x_cdp、
-wechat_setup)—— 于是整个面板在 Windows 上连 import 都过不去,报出来的是一句
+而 `kb.server` 的 import 链上有 5 个模块在**顶层**写着 `import fcntl`
+(maintenance、pipeline_failures、daily_carry、feeds/x_cdp、wechat_setup)—— 于是整个面板在 Windows 上连 import 都过不去,报出来的是一句
 `ModuleNotFoundError: No module named 'fcntl'`,**指不到任何跟锁、跟并发、跟
 业务有关的东西**。谁都不会从这句话想到「有一处为了互斥写了 flock」。
 
@@ -288,8 +287,9 @@ class UnlockTest(unittest.TestCase):
 
     `maintenance_lock` 是靠 `fh.close()` 释放的(flock 和 LockFileEx 都在句柄
     关闭时自动解锁),压根不调 `LOCK_UN`。所以把 `LOCK_UN` 整个改坏,维护锁那几条
-    用例照样全绿 —— 这是反向验证当场发现的洞。而 `kb.fetch_rounds` 用的是显式
-    `LOCK_UN`:坏了的后果是一个进程攥着水位文件不放,后面每一轮抓取都在等锁。
+    用例照样全绿 —— 这是反向验证当场发现的洞。而显式 `LOCK_UN` 确实有调用方
+    (`kb.feeds.x_login_import` 的导入锁):坏了的后果是 fd 还开着的那段时间里锁
+    一直攥着,后来的人被说成「另一次导入正在进行中」。
     """
 
     def setUp(self) -> None:
@@ -316,8 +316,8 @@ class UnlockTest(unittest.TestCase):
             self.assertEqual(self._probe(), 'BUSY', '独占锁没拦住另一个进程')
             filelock.flock(fh, filelock.LOCK_UN)
             self.assertEqual(self._probe(), 'ACQUIRED',
-                             'LOCK_UN 没把锁放开 —— 显式解锁的调用方(fetch_rounds '
-                             '的水位文件)会把后面每一轮都堵在等锁上')
+                             'LOCK_UN 没把锁放开 —— 显式解锁的调用方(x_login_import '
+                             '的导入锁)会把后来的人一直挡在外面')
         finally:
             fh.close()
 
@@ -337,8 +337,9 @@ class UnlockTest(unittest.TestCase):
     def test_shared_allows_shared_blocks_exclusive(self) -> None:
         """共享锁的两边都要钉:共享之间不互斥,共享对独占互斥。
 
-        `fetch_rounds` 读水位用的就是 `LOCK_SH`。只钉独占的话,一个把 LOCK_SH
-        也当独占实现的后端能让用例全绿,而代价是读水位的并发全被串起来。
+        `LOCK_SH` 是 `kb.filelock` 对外承诺的语义(Windows 那一侧靠 LockFileEx
+        不带 `EXCLUSIVE` 实现)。只钉独占的话,一个把 LOCK_SH 也当独占实现的后端能
+        让用例全绿,而代价是日后拿它做「多读一写」的调用方读与读之间全被串起来。
         """
         fh = self.lockfile.open('a+')
         try:

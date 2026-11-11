@@ -1,22 +1,24 @@
 # -*- coding: utf-8 -*-
-"""抓取账本那两组用例共用的夹具:临时数据目录 + 临时 vault + 一个假采集器。
+"""抓取账本那一族用例共用的夹具:临时数据目录 + 临时 vault + 一个假采集器。
 
-`_Base` 把 `fetch_rounds.DATA_DIR`、`config.VAULT_ROOT`、`config.SOURCES` 全指到
-临时目录,并且每条用例前后都把模块级的那三份内存状态收干净(`_unsaved` 没落盘的
-行、`_opened` 本进程开过的轮次、`_gaps` 缺过行的轮次)—— 不收的话一条写失败用例
-会把后面每一条都拖成「不可确认」,而 `_opened` 留着会让别的用例在读失败时多写出
-一行来。
+`_Base` 把 `fetch_rounds.DATA_DIR`、`config.VAULT_ROOT`、`config.SOURCES` 全指到临时
+目录,并且每条用例前后都把模块级的那两份内存状态收干净(`_late` 没登记上的不物化
+轮次、`_gaps` 缺过一笔的轮次)—— 不收的话一条写失败用例会把后面每一条都拖成
+「不可确认」。**只 `.clear()`,不换成新对象**:模块里别处攥着的就是这两个对象本身。
 
-`_Pending` 在 `_Base` 上再加一层:那把旁挂锁、那几笔独立凭证、那笔开工标记怎么弄坏
-和修好,以及「另一个进程读出来是多少」(`restart_today`)。
+它还带着故障模型要用的几样小工具:直接读库核对(`rows`)、让账本这一刻连不上
+(`ledger_down`)、把库文件写坏(`break_book`)、摆一份旧账本(`legacy`)、把「此刻」
+钉在某一天(`clock`)、模拟进程没了(`forget`),以及**另一个真进程**里做动作 / 读答案
+(`elsewhere` / `restart_today`)。
 
-消费方:tests/test_fetch_rounds.py(账本本体与完整性)、
-tests/test_fetch_recovery.py(写故障之后的重放协议)、
-tests/test_fetch_receipt.py(回执是谁交的)、tests/test_fetch_identity.py(回执里
-那一条属于哪一次抓取)、tests/test_fetch_pending.py(攥着的行与那笔凭证)、
-tests/test_fetch_evidence.py(参与证据的寿命与分代清理)。
+消费方:tests/test_fetch_rounds.py(账本本体)、tests/test_fetch_faults.py(写不上、
+硬退出、并发)、tests/test_fetch_broken.py(库文件坏了)、tests/test_fetch_legacy.py
+(旧账本导入)、tests/test_fetch_receipt.py(回执是谁交的)、
+tests/test_fetch_identity.py(回执里那一条属于哪一次抓取),以及
+tests/test_fetch_open_issues.py(还没拍板的那几条)。
 """
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,13 +26,27 @@ import unittest
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from kb import config, fetch_rounds
-from kb import pipeline_state as ps
 from kb.collectors import Fetched
 
 REPO = Path(__file__).resolve().parent.parent
+
+# 另一个进程的开场白:只把账本和 vault 指到这条用例的临时目录,别的都是真的。
+_ELSEWHERE = '''
+import json, os, sys
+from datetime import datetime
+from pathlib import Path
+sys.path.insert(0, {repo!r})
+from kb import config, fetch_rounds
+from kb.collectors import Fetched
+root = Path({root!r})
+fetch_rounds.DATA_DIR = root
+config.VAULT_ROOT = root / 'vault'
+config.SOURCES = [config.Source(name='rss', root=config.VAULT_ROOT / 'source' / 'rss')]
+T = datetime.fromisoformat
+'''
 
 
 def T(text):
@@ -54,11 +70,8 @@ class _Base(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.vault = self.root / 'vault'
-        # 这三份都是模块级的:不收干净的话,一条写失败用例会把后面每一条都
-        # 拖成「不可确认」(同 tests/test_*.py 那条共用数据目录的教训)。
-        for name in ('_unsaved', '_opened', '_gaps'):
-            setattr(fetch_rounds, name, [])
-            self.addCleanup(setattr, fetch_rounds, name, [])
+        self.forget()
+        self.addCleanup(self.forget)
         for p in (patch.object(fetch_rounds, 'DATA_DIR', self.root),
                   patch.object(config, 'VAULT_ROOT', self.vault),
                   patch.object(config, 'SOURCES', self._sources())):
@@ -99,97 +112,102 @@ class _Base(unittest.TestCase):
         """交得出路径、交不出抓取身份的那几篇(存量内容、手工导入的链接)。"""
         return frozenset(Fetched(f'rss:{rel}', '', rel) for rel in rels)
 
-    def lines(self):
-        raw = self.root / fetch_rounds.FILE_NAME
-        return raw.read_text(encoding='utf-8').splitlines() if raw.exists() else []
+    # ---------- 账本这个文件 ----------
+
+    def book(self):
+        return self.root / fetch_rounds.FILE_NAME
+
+    def rows(self, sql, *args):
+        """直接读库核对盘上到底留下了什么(库还没建就是空)。
+
+        只给「一行都不许留」这一类断言用;条数、次数、全不全照旧问 `today()`。
+        """
+        if not self.book().exists():
+            return []
+        conn = sqlite3.connect(self.book())
+        try:
+            return conn.execute(sql, args).fetchall()
+        finally:
+            conn.close()
+
+    def reset(self):
+        """同一条用例里换一局:账本、旧账本、内存里欠着的全部清掉。"""
+        for path in self.root.glob('fetch_rounds.*'):
+            path.unlink()
+        self.forget()
+
+    def forget(self):
+        """进程没了:内存里欠着的那两份随它消失,盘上留下什么就是什么。"""
+        fetch_rounds._late.clear()
+        fetch_rounds._gaps.clear()
 
     @contextmanager
-    def ledger_read_fails(self, times=1):
-        """让**账本**的下 `times` 次读取各抛一次 `OSError`,之后完全恢复。
+    def ledger_down(self):
+        """这段时间里账本连不上(另一个进程攥着写锁超过了等待上限)。
 
-        只打这一个文件:整份 `Path.read_text` 打桩会把配置、vault 正文一起带红,
-        那就不是"短暂的读账故障"这一档了,断言也就不指向账本协议。
+        交出那个桩,好让用例自证「故障真的打到了」(`assert_called`)。
         """
-        left = [times]
-        real = Path.read_text
+        down = Mock(side_effect=sqlite3.OperationalError('database is locked'))
+        with patch.object(fetch_rounds, '_connect', down):
+            yield down
 
-        def maybe_fail(path, *a, **kw):
-            if path == fetch_rounds._file() and left[0] > 0:
-                left[0] -= 1
-                raise OSError('读账暂时不可用')
-            return real(path, *a, **kw)
+    def break_book(self):
+        """把库文件写成一份不是数据库的东西,返回写进去的那些字节。"""
+        Path(f'{self.book()}-journal').unlink(missing_ok=True)
+        junk = '这不是一个数据库。'.encode('utf-8') * 400
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.book().write_bytes(junk)
+        return junk
 
-        with patch.object(Path, 'read_text', maybe_fail):
+    def set_aside(self):
+        """被挪开的坏文件(`fetch_rounds.db.broken-<时间戳>`)。"""
+        return sorted(self.root.glob(fetch_rounds.FILE_NAME + '.broken-*'))
+
+    def legacy(self, *lines):
+        """摆一份旧账本(JSONL):字典按一行 JSON 写,字符串原样当一行。"""
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / fetch_rounds.LEGACY_NAME).write_text(''.join(
+            (one if isinstance(one, str) else json.dumps(one, ensure_ascii=False)) + '\n'
+            for one in lines), encoding='utf-8')
+
+    @contextmanager
+    def clock(self, text):
+        """把「此刻」钉在 `text`:没传时间的调用(建库导入、挪开坏文件)都按它算。"""
+        real = fetch_rounds._now
+        with patch.object(fetch_rounds, '_now', lambda now=None: real(now or T(text))):
             yield
 
+    # ---------- 另一个进程 ----------
 
-class _Pending(_Base):
-    """账本那把锁、那几笔凭证、那笔开工标记的小工具。"""
+    def elsewhere(self, body, expect=0, clock=None):
+        """在**另一个真进程**里做一串账本动作(`fetch_rounds` / `Fetched` / `T` 现成)。
 
-    def lock(self):
-        return self.root / fetch_rounds.LOCK_NAME
-
-    def break_lock(self):
-        """把旁挂锁占成一个目录 —— 取锁从此失败(审查复现用的就是这一手)。"""
-        self.lock().unlink(missing_ok=True)
-        self.lock().mkdir()
-
-    def fix_lock(self):
-        self.lock().rmdir()
-
-    def pending(self):
-        return self.root / fetch_rounds.PENDING_DIR
-
-    def certs(self):
-        folder = self.pending()
-        return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
-
-    def block_pending(self):
-        """把凭证目录的位置占成一个普通文件 —— 那一笔从此写不下去。"""
-        self.pending().write_text('占住凭证目录的位置', encoding='utf-8')
-
-    def marker(self):
-        return self.root / 'pipeline_state_open.json'
-
-    def mark_open(self, run_id):
-        """落一笔**真的**开工标记(走生产那条 `pipeline_open.mark`,不手搓 JSON)。
-
-        位置跟着 `pipeline_state._STATE_FILE` 派生,所以这里把它也指到临时目录 ——
-        两边指到同一个库,才是生产里那个形状。**抓取那一侧不读这一笔**(它的寿命是
-        那一轮运行的,见 `kb.fetch_gate`),所以这个小工具现在只用来钉
-        「它在不在都不改变结论」。
+        `clock` 把那个进程的「此刻」也钉住 —— 不钉的话它按真实日期开轮,保留窗口会把
+        用例里摆在固定日期上的轮次当成过期的清掉。
         """
-        with patch.object(ps, '_STATE_FILE', self.root / 'pipeline_state.json'):
-            self.assertEqual('', ps.mark_open(
-                {'run_id': run_id, 'seq_gen': 1, 'started_at': '2026-09-29 09:00',
-                 'run_kind': 'sync'}))
-
-    def restart_today(self):
-        """**另一个进程**读出来的那个数(内存里什么都没有,盘上留下什么就是什么)。
-
-        只把账本那一侧指到临时目录 —— 审查复现脚本也是这么打桩的,而参与证据必须
-        在这种打桩下也找得到(两处证据都在账本自己那个数据目录里)。
-        """
-        code = ('import json; from pathlib import Path; from kb import fetch_rounds; '
-                f'fetch_rounds.DATA_DIR = Path({str(self.root)!r}); '
-                'print(json.dumps(fetch_rounds.today()))')
+        code = _ELSEWHERE.format(repo=str(REPO), root=str(self.root))
+        if clock:
+            code += ('_real_now = fetch_rounds._now\n'
+                     f'fetch_rounds._now = lambda now=None: _real_now(now or T({clock!r}))\n')
+        code += body
         done = subprocess.run([sys.executable, '-c', code], capture_output=True,
-                              text=True, check=True, cwd=str(REPO))
-        return json.loads(done.stdout.strip().splitlines()[-1])
+                              text=True, timeout=120, cwd=str(REPO))
+        self.assertEqual(expect, done.returncode, done.stderr)
+        return done
 
-    def process_gone(self):
-        """模拟进程没了:内存那三份状态随它消失,盘上留下什么就是什么。"""
-        for name in ('_unsaved', '_opened', '_gaps'):
-            setattr(fetch_rounds, name, [])
+    def restart_today(self, now=None):
+        """**另一个进程**读出来的那个数(内存里什么都没有,盘上留下什么就是什么)。"""
+        at = f'T({now!r})' if now else ''
+        done = self.elsewhere(f'print(json.dumps(fetch_rounds.today({at})))')
+        return json.loads(done.stdout.strip().splitlines()[-1])
 
 
 class _Fake:
     """一个假采集器,**按真实契约交回执**:物化真往 vault 写文件,返回那几篇的
-    路径(或者 `None` = 说不出来)。
+    回执(或者 `None` = 说不出来)。
 
-    上一版的夹具是把 `_per_channel` 整个换成一个"写文件"的动作 —— 于是真正的
-    逐来源循环、`finally` 里那次记账、以及"回执由谁给"这件事全都没被跑到,
-    审查正是据此指出这组用例发现不了归属问题。现在只换采集器,循环走真的。
+    只换采集器,逐来源循环走真的 —— 把 `_per_channel` 整个换掉的话,循环本身、
+    `finally` 里那次记账、以及「回执由谁给」这件事全都跑不到。
     """
 
     def __init__(self, case, name, writes=(), body='正文', receipt=True,
@@ -209,8 +227,8 @@ class _Fake:
 
     def materialize(self):
         # 只报真**新建**的那几篇(判据和 `sync.export` 同一条:这一篇之前有没有
-        # 进过 vault)。真导出器那一侧另有自己的红,见
-        # `TheRealExporterReportsOnlyFreshFilesTests` —— 只钉夹具等于没钉。
+        # 进过 vault)。真导出器那一侧另有自己的红,见 tests/test_fetch_identity.py
+        # 的 `TheRealExporterReportsOnlyFreshFilesTests` —— 只钉夹具等于没钉。
         all_writes = self.writes + self.carried + self.nameless
         fresh = [r for r in all_writes if not (self.case.vault / r).exists()]
         self.case.write(*all_writes, body=self.body)

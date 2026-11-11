@@ -11,8 +11,9 @@
 路径由账本按取材范围筛掉,以及成果归属不受下游阶段(索引、条目化)左右。
 
 回执里那一条**属于哪一次业务抓取**(新抓到 / 补导 / 说不清)在
-tests/test_fetch_identity.py;账本本体(几次、几条、故障时说什么)和它的恢复协议
-在 tests/test_fetch_rounds.py;前端那几种说法在 tests/daily_probe.mjs。
+tests/test_fetch_identity.py;账本本体(几次、几条、算哪一天)在
+tests/test_fetch_rounds.py,写不上 / 硬退出在 tests/test_fetch_faults.py,库文件坏了
+在 tests/test_fetch_broken.py;前端那几种说法在 tests/daily_probe.mjs。
 """
 import json
 import sqlite3
@@ -31,7 +32,7 @@ from tests.fetch_rounds_fixture import BOOK, T, _Base, _Fake
 
 
 class ReceiptIsTheOnlyEvidenceTests(_Base):
-    """**这一组是问题 2 的要害**:只认生产者交回来的回执,不拿旁观者的差集猜。"""
+    """只认生产者交回来的回执,不拿旁观者的差集猜。"""
 
     def setUp(self):
         super().setUp()
@@ -59,12 +60,12 @@ class ReceiptIsTheOnlyEvidenceTests(_Base):
         return {k: fetch_rounds.today()[k] for k in ('n', 'added', 'partial')}
 
     def test_a_file_another_process_wrote_meanwhile_is_not_this_catch(self):
-        """**第 3 轮审查实测的那一条**:这一轮确定空抓(回执是空集),而物化期间
-        另一个进程手工放进一篇 `source/rss/manual.md` —— 按钮该写「0 条」。
+        """这一轮确定空抓(回执是空集),而物化期间另一个进程手工放进一篇
+        `source/rss/manual.md` —— 按钮该写「0 条」。
 
-        旧实现拿物化前后的全 vault 差集当成果,这里报「+1 条」:差集是旁观者的
-        视角,它分不出"谁写的"。那一篇确实会进索引、会进日报,但它不属于**这一次
-        抓取**,而按钮上那行字说的正是"这一次抓了多少"。"""
+        拿物化前后的全 vault 差集当成果的话这里报「+1 条」:差集是旁观者的视角,
+        它分不出「谁写的」。那一篇确实会进索引、会进日报,但它不属于**这一次
+        抓取**,而按钮上那行字说的正是「这一次抓了多少」。"""
         self._run(_Fake(self, 'rss', aside=['source/rss/manual.md']))
         self.assertEqual({'n': 1, 'added': 0, 'partial': False}, self._got())
         self.assertTrue((self.vault / 'source/rss/manual.md').exists())
@@ -105,12 +106,11 @@ class ReceiptIsTheOnlyEvidenceTests(_Base):
         self.assertEqual({'n': 1, 'added': 1, 'partial': True}, self._got())
 
     def test_a_run_that_vanished_before_the_stage_finished_is_a_lower_bound(self):
-        """真实 `_run_export` 跑到一半进程没了(这里在逐来源循环之后定点抛
-        `KeyboardInterrupt`,等价于第 1 轮审查用的 `os._exit(23)`):vault 里真多
-        了 1 篇,账本只能说「至少 +1 条」。
+        """真实 `_run_export` 跑到一半断了(在逐来源循环之后定点抛
+        `KeyboardInterrupt`;真硬退出那一例在 tests/test_fetch_faults.py):vault 里
+        真多了 1 篇,结束行没交,账本只能说「至少 +1 条」。
 
-        旧实现这里报 `{'n':1,'added':0,'partial':False}` —— 进门那张空回执已经把
-        「不可确认」解除了,所以是个**确定**的 0 条。"""
+        把进门那张空回执当成「交完了」的话,这里是个**确定**的数。"""
         fake = _Fake(self, 'rss', writes=['source/rss/a.md'])
         real = pipeline_stages._per_channel
 
@@ -131,14 +131,13 @@ class ReceiptIsTheOnlyEvidenceTests(_Base):
         self.assertEqual({'n': 1, 'added': 1, 'partial': True}, self._got())
 
     def test_a_second_sub_round_that_vanished_is_a_lower_bound(self):
-        """**第 2 轮审查实测的那一条**,整条管道走真的:一轮日报里每个来源各跑
-        一次 `FETCH_STAGES`、共用一个业务批次身份,所以这里是**同一个 key 的两个
-        子轮**(各有自己的 `run_id`)。第一个子轮正常收尾,第二个子轮写出第二篇
-        之后进程没了 —— 两篇都在 vault 里,账本只能说「至少 +2 条」。
+        """整条阶段走真的:一轮日报里每个来源各跑一次抓取 + 导出、共用一个业务
+        批次身份,所以这里是**同一个 key 的两次运行**(各有自己的 `run_id`)。
+        第一次正常收尾,第二次写出第二篇之后断了 —— 两篇都在 vault 里,账本只能
+        说「至少 +2 条」:第一次运行的结束行不许冒充整批交完。
 
-        旧实现这里报 `{'n':1,'added':2,'partial':False}`:第一个子轮那条结束行
-        冒充了整批交完。注意 `added` 这时**正好**等于真实值,所以只看数字看不出
-        问题 —— 判据必须是"这个数确定不确定",用户照着它决定要不要再花一次模型钱。
+        注意 `added` 这时**正好**等于真实值,只看数字看不出问题 —— 判据必须是
+        「这个数确定不确定」,用户照着它决定要不要再花一次模型钱。
         """
         self._run(_Fake(self, 'rss', writes=['source/rss/a.md']))
         self.assertEqual({'n': 1, 'added': 1, 'partial': False}, self._got())
@@ -150,7 +149,8 @@ class ReceiptIsTheOnlyEvidenceTests(_Base):
                 raise KeyboardInterrupt('第二个子轮的进程没了')
 
         ps._state['run_id'] = 'run-probe-2'          # 第二个来源那次运行
-        with patch.object(pipeline_stages, '_per_channel', _die),                 self.assertRaises(KeyboardInterrupt):
+        with patch.object(pipeline_stages, '_per_channel', _die), \
+                self.assertRaises(KeyboardInterrupt):
             self._run(_Fake(self, 'rss', writes=['source/rss/b.md']))
         self.assertTrue((self.vault / 'source/rss/b.md').exists())
         self.assertEqual({'n': 1, 'added': 2, 'partial': True}, self._got())
@@ -178,7 +178,7 @@ class ReceiptIsTheOnlyEvidenceTests(_Base):
     def test_a_receipt_row_that_cannot_be_read_makes_the_round_a_lower_bound(self):
         """回执里有一条读不懂:**读得懂的照旧记下,这一轮报下界**。
 
-        静默跳过(旧写法)的后果和「挑着收一份少记的清单」一样:面板给出一个
+        静默跳过的后果和「挑着收一份少记的清单」一样:面板给出一个
         偏小、**看着确定**的数,用户照它决定不重新生成日报,而真落进库的比它多。
         所以认得出的那一条照旧记,同时落一笔 partial —— 前端据此说「至少 +1 条」。
         """
@@ -207,6 +207,27 @@ class ReceiptIsTheOnlyEvidenceTests(_Base):
         fetch_rounds.note_end('batch-nopath')     # 同上:缺口是唯一的来源
         self.assertEqual(BOOK(1, 1, '09:00', partial=True),
                          fetch_rounds.today(day))
+
+    def test_a_field_that_is_not_text_is_a_gap_not_a_quiet_skip(self):
+        """三元组里某个字段不是字符串:记成这一轮的缺口,不许 `str()` 一下糊过去。
+
+        `str(None)` 是 `'None'`,而那两个位置上的 `'None'` 各有一种骗法:当抓取
+        身份用时它是个**非空**值,会被归进「之前抓到、这一次才补导的」;当路径用
+        时它不在任何来源树里,会被范围过滤当成**正常筛掉** —— 一个缺口于是伪装
+        成确定的零条。判据落在后果上:那一条不计数,这一轮如实说自己不全。
+        """
+        day = T('2026-09-29 09:00')
+        for bad in (Fetched('rss:a', None, 'source/rss/a.md'),
+                    Fetched('rss:a', 'batch-a', None),
+                    Fetched(None, 'batch-a', 'source/rss/a.md')):
+            with self.subTest(bad=bad):
+                self.reset()
+                fetch_rounds.open_round('batch-a', day)
+                fetch_rounds.note_new('batch-a', [
+                    Fetched('rss:ok', 'batch-a', 'source/rss/ok.md'), bad])
+                fetch_rounds.note_end('batch-a')
+                self.assertEqual(BOOK(1, 1, '09:00', partial=True),
+                                 fetch_rounds.today(day))
 
     def test_a_row_outside_the_scope_is_a_normal_skip_not_a_gap(self):
         """反过来钉一边:**不在取材范围内的那几条是正常筛掉,不是缺口**。
@@ -322,9 +343,8 @@ class WeChatReceiptTests(_Base):
         """清单里某个字段不是字符串:**整份不可确认**,不许 `str()` 成一个身份。
 
         `str({'not': 'an identity'})` 是 `"{'not': 'an identity'}"` —— 非空,于是
-        那一条被当成「确定不是这一轮抓到的」归进 carried(审查第 2 轮实测到的就是
-        这个数:`carried=1, unsure=0, partial=false`)。把一行坏数据读成确定答案,
-        比报不可确认坏得多。
+        那一条被当成「确定不是这一轮抓到的」归进 carried。把一行坏数据读成确定
+        答案,比报不可确认坏得多。
         """
         out = str(self.vault / 'source' / 'rss')
         for key, bad in (('round', {'not': 'an identity'}), ('round', 7),
@@ -377,34 +397,6 @@ class WeChatReceiptTests(_Base):
         self.assertEqual(frozenset(), self._run(self._proc(''), problem='缺 .venv'))
 
 
-class ABrokenLedgerMustNotBlockTheCaptureTests(_Base):
-    """账本是个展示用的东西,它坏掉不许把整次抓取拦在采集器之前。
-
-    实测形态:有人(或哪个工具)把 `fetch_rounds.jsonl` 写成了二进制,`_read` 把
-    `UnicodeDecodeError` 一路抛给调用方,而第一个调用方是抓取阶段的 `open_round`
-    —— 于是一份坏掉的展示账本让这一轮一个号都没抓(第 3 轮审查实测)。
-    """
-
-    def setUp(self):
-        super().setUp()
-        ps._state.update({'running': True,
-                          'batch': 'b', 'run_id': 'r', 'planned_stages': None,
-                          'stages': {s: {'status': '', 'detail': ''}
-                                     for s in ps.STAGES}, 'log': []})
-
-    def test_a_non_utf8_ledger_is_unknown_and_the_collector_still_runs(self):
-        (self.root / fetch_rounds.FILE_NAME).write_bytes(b'\xff\xfe')
-        called = Mock()
-        with patch.object(pipeline_stages, '_per_channel', called):
-            try:
-                pipeline_stages._run_crawl()
-            except Exception as e:                      # noqa: BLE001
-                # 判据是后果,所以这里自己判红:异常穿出去 = 这一轮一个号都没抓。
-                self.fail(f'坏掉的展示账本把抓取拦住了:{type(e).__name__}')
-        self.assertTrue(called.called)                  # 采集器照样跑到了
-        self.assertIsNone(fetch_rounds.today())         # 而且如实说不可确认
-
-
 class ReceiptScopeTests(_Base):
     """回执里不算「抓到的新内容」的那些路径,账本自己筛掉(`in_scope`)。
 
@@ -414,10 +406,10 @@ class ReceiptScopeTests(_Base):
     """
 
     def test_a_scope_that_cannot_be_read_is_not_an_empty_scope(self):
-        """**第 2 轮审查那条静态项**:算范围时 `resolve()` 抛 `OSError`(权限、
-        符号链接层数、目录临时不可用)—— 那是「这条路径算不算成果」**答不出来**,
-        不是「确定不算」。旧口径把两者压成一种(跳过那棵树 / 返回空范围),于是
-        一份真回执被筛成空集,再让结束行把这一轮定成**确定的 0 条**。"""
+        """算范围时 `resolve()` 抛 `OSError`(权限、符号链接层数、目录临时不可用)
+        —— 那是「这条路径算不算成果」**答不出来**,不是「确定不算」。把两者压成
+        一种(跳过那棵树 / 返回空范围)的话,一份真回执被筛成空集,再让结束行把
+        这一轮定成**确定的 0 条**。"""
         day = T('2026-09-29 09:00')
         fetch_rounds.open_round('batch-a', day, seg='run-1')
         real = Path.resolve
@@ -434,8 +426,8 @@ class ReceiptScopeTests(_Base):
                          fetch_rounds.today(day))
 
     def test_a_symlink_loop_in_any_source_is_only_an_unreadable_scope(self):
-        """**审查实测的 N5**:循环符号链接让 `resolve()` 抛的是 `RuntimeError`,
-        不是 `OSError`。只接后者的话,这个异常会从 `note_new` 一路冒到导出阶段进门
+        """循环符号链接让 `resolve()` 抛的是 `RuntimeError`,不是 `OSError`。
+        只接后者的话,这个异常会从 `note_new` 一路冒到导出阶段进门
         那张空回执登记上(`pipeline_stages._run_export` 的第一句),把整次导出连同
         其他正常来源一起带崩 —— 而出事的那棵树压根不是这一轮要导的那一个。
 
@@ -487,7 +479,7 @@ class ReceiptScopeTests(_Base):
 
 
 class FetchIsTheExportsOwnResultTests(_Base):
-    """问题 2 的另一半:成果归属不受下游阶段(索引、条目化)左右。"""
+    """成果归属不受下游阶段(索引、条目化)左右。"""
 
     def setUp(self):
         super().setUp()
@@ -533,8 +525,8 @@ class FetchIsTheExportsOwnResultTests(_Base):
         return {k: fetch_rounds.today()[k] for k in ('n', 'added')}
 
     def test_an_empty_fetch_meeting_old_unindexed_files_adds_nothing(self):
-        """**审查实测的那一条**:vault 里躺着 3 篇历史未索引的旧文,这一轮一个
-        字节都没抓到 —— 按钮该写「第 1 次抓取 · 0 条」,而不是「+3 条」。"""
+        """vault 里躺着 3 篇历史未索引的旧文,这一轮一个字节都没抓到 —— 按钮该写
+        「第 1 次抓取 · 0 条」,而不是「+3 条」。"""
         self.write('source/rss/old1.md', 'source/rss/old2.md', 'source/rss/old3.md')
         with self._channels():                      # 物化没写出任何新文件
             pipeline_stages._run_crawl()
@@ -542,8 +534,8 @@ class FetchIsTheExportsOwnResultTests(_Base):
         self.assertEqual({'n': 1, 'added': 0}, self._got())
 
     def test_what_the_fetch_wrote_counts_even_if_this_run_does_not_index(self):
-        """**审查实测的另一条**:真抓到 2 篇、这一轮不索引 —— 照样是 2 条。
-        旧实现报 0,而且之后单独索引也补不回来。"""
+        """真抓到 2 篇、这一轮不索引 —— 照样是 2 条。由索引那一步来数的话这里
+        报 0,而且之后单独索引也补不回来。"""
         with self._channels('source/rss/a.md', 'source/rss/b.md'):
             pipeline_stages._run_crawl()
             pipeline_stages._run_export()
@@ -561,8 +553,8 @@ class FetchIsTheExportsOwnResultTests(_Base):
         self.assertEqual({'n': 1, 'added': 2}, self._got())
 
     def test_a_partial_index_commit_cannot_lose_the_count(self):
-        """**问题 3 实测的那一条**:索引分批提交到一半炸了(磁盘满)。抓取那 2 条
-        已经是落定的事实 —— 旧实现把记账挂在索引全过之后,这里会永久写 0 条。"""
+        """索引分批提交到一半炸了(磁盘满)。抓取那 2 条已经是落定的事实 ——
+        把记账挂在索引全过之后的话,这里会永久写 0 条。"""
         with self._channels('source/rss/a.md', 'source/rss/b.md'):
             pipeline_stages._run_crawl()
             pipeline_stages._run_export()

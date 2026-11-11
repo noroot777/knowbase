@@ -2,8 +2,8 @@
 """跨平台的文件锁:`fcntl.flock` 那四个常量加一个同名函数,Windows 上用 LockFileEx 实现。
 
 **为什么要有这一份。** `import fcntl` 是 POSIX 专有的,而它在 `kb.server` 的 import 链上
-出现了六次(`maintenance`、`pipeline_failures`、`fetch_rounds`、`daily_carry`、
-`feeds.x_cdp`、`wechat_setup`)—— 都在模块顶层。于是 Windows 上 kb-web **压根起不来**,
+出现了五次(`maintenance`、`pipeline_failures`、`daily_carry`、`feeds.x_cdp`、
+`wechat_setup`)—— 都在模块顶层。于是 Windows 上 kb-web **压根起不来**,
 报的是一句 `ModuleNotFoundError: No module named 'fcntl'`:它指不到任何跟知识库有关的
 东西,人只会去怀疑依赖装坏了。所以这一层的存在不是为了「兼容更多平台」这种泛泛的好,
 而是为了让那条 import 链在 Windows 上走得通。
@@ -18,8 +18,7 @@
 ## Windows 这一侧的语义,跟 flock 对得上和对不上的地方
 
 对得上(这几条是现有调用方依赖的):
-  - **LOCK_SH / LOCK_EX 都是真的**(LockFileEx 不带 `EXCLUSIVE` 就是共享锁),
-    所以 `fetch_rounds` 那个「读用共享锁、写用独占锁」照旧成立。
+  - **LOCK_SH / LOCK_EX 都是真的**(LockFileEx 不带 `EXCLUSIVE` 就是共享锁)。
   - **LOCK_NB 撞锁时抛 `BlockingIOError`**,跟 POSIX 一个形状。这一道**不是
     修饰,是承重的**:有两处调用方拿「是 BlockingIOError 还是别的 OSError」区分
     「有人在跑」和「这个文件系统压根锁不住」,而这两档给用户的话完全不同

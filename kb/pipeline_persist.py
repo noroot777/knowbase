@@ -28,8 +28,8 @@ from kb.pipeline_payload import own_revision as _own_revision
 def _loads_json(raw):
     """解析一段 JSON 文本,**读不出来一律 `None`,而且兜住所有异常**。
 
-    **展示用记录的反序列化只有这一个口径**(落盘那一侧是 `_load_json`,逐行那一侧
-    是 `fetch_fold._fold`,旁挂凭证那一侧是 `fetch_pending._load`)。按异常类型逐处
+    **展示用记录的反序列化只有这一个口径**(落盘那一侧是 `_load_json`,
+    逐行那一侧是 `fetch_rounds._import_legacy`)。按异常类型逐处
     各列一份的后果是实测的:那几处原来写的是 `except (OSError, UnicodeDecodeError,
     ValueError)`,而**深嵌套 JSON 抛的是 `RecursionError`**(`RuntimeError` 的子类,
     一个都不在那张单子上)—— 它从读取那一步逃出来,一路冲到**抓取阶段**的
