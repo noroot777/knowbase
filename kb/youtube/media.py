@@ -244,7 +244,7 @@ def channel_videos(source, settings, deadline, stopped, limit=20, notes=None):
     """用 yt-dlp 列一个频道最近的视频,只走 `--flat-playlist`。
 
     flat 快,但拿不到播放量、发布时间和简介;和 `detailed_videos` 的差别只有这一个参数。
-    生产里的调用方只有登录检查(`login_check`,`limit=1`)。
+    生产里的调用方只有登录检查(`login._check`,`limit=1`)。
 
     列不出东西一律抛:真空频道和列举失败在这条路上分不开,漏报是这个频道从此「今天没有新内容」。
     「列了几条之后失败」不算列不出,那几条照旧收下(契约在 `_collect_listing`)。

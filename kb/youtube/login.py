@@ -19,7 +19,8 @@ import sys
 from pathlib import Path
 
 from kb import config
-from kb.youtube.diagnosis import CAPPED, COOKIES, LOCAL, YOUTUBE, record, serial, shown
+from kb.youtube.diagnosis import (CAPPED, COOKIES, LOCAL, YOUTUBE, excerpt, heard, record, serial,
+                                  shown, witnessed)
 
 DEFAULT = 'chrome'
 # 顺序决定面板上那张清单的顺序。每一档的说明都要能单独读懂,不许写「同上」。
@@ -448,5 +449,106 @@ def merge(carrier, errors):
     return carrier
 
 
-# 「真连一次」那一段住在 `login_check`;名字照旧从这儿取,调用方都认 `login`。
-from kb.youtube.login_check import _check, _noticed, check, readiness  # noqa: E402,F401
+# ---- 「检查登录态」:便宜的就绪判断、真连一次的两步检查、结论旁边那条并列提醒 ----
+
+
+def readiness(settings) -> dict:
+    """便宜的那一道:只看 yt-dlp 在不在、浏览器目录在不在。不代表登录态有效。"""
+    from kb.youtube import toolchain
+    from kb.youtube.settings import of
+    spec = of(settings)['cookies_browser']
+    if not toolchain.command():
+        return {'ready': False, 'code': 'yt_dlp_missing', 'message': describe('yt_dlp_missing', spec),
+                'browser': spec}
+    if not installed(spec):
+        return {'ready': False, 'code': 'no_browser', 'message': describe('no_browser', spec),
+                'browser': spec}
+    return {'ready': True, 'confirmed': False, 'code': 'unverified', 'browser': spec,
+            'message': f'已配置从 {LABELS.get(browser_of(spec), spec)} 读取登录态。'
+                       '文件上看不出 cookie 是否过期，点「检查登录态」才会真连一次。'}
+
+
+def check(settings, deadline=None) -> dict:
+    """真连一次。两步:先列频道(不需要登录态),再取单条视频元数据(bot 墙在这一步)。
+
+    整次检查一本诊断账(`diagnosis.heard`):每一步的原话在 `media.run` 的完成边界就记下,
+    后一步失败抹不掉前一步说过的话。
+    """
+    from kb.youtube.settings import of
+
+    spec = of(settings)['cookies_browser']
+    with heard() as ledger:
+        return _noticed(_check(settings, deadline, spec), ledger, spec)
+
+
+def _noticed(result: dict, ledger, spec: str) -> dict:
+    """把这一次检查里工具说过的话并列挂在结论旁边。成功和失败同一个出口。
+
+    分档在完整文本上算,然后和结论并列:成功那一轮 `ready` / `code` 不变,只多一条
+    `warning`;失败那一轮 `code` 还是那次失败自己的档,不许被先前的警告顶掉。
+    只认 YouTube 那个上游说的(`diagnosis.witnessed`)。`detail` 不许盖掉失败自己的原文,
+    警告另挂一行。
+    """
+    said = witnessed(ledger)
+    # 按档压,不按结论整条关(`beside` / `MUTED`):和这次结论冲突的那一档不并列说,别的档照旧说。
+    flagged = beside(result.get('code', ''), ' | '.join(said)) if said else ''
+    wording = caution(flagged, spec)
+    # 这一次实际用的是哪一份 cookie 库:从账上读(见 `arguments`),不事后再准备一次。
+    # 同一句话按原话去重。
+    unpinned = list(dict.fromkeys(witnessed(ledger, COOKIES)))
+    if unpinned:
+        # 并列,不互相顶掉:两件事可以同时成立,下一步也不一样。只有这一条时它就是这次
+        # 并列警告的档。
+        flagged = flagged if wording else UNPINNED
+        wording = ' '.join(filter(None, [wording, cautioned(UNPINNED, spec)]))
+    if not wording:
+        return result
+    result['warning_code'] = flagged
+    result['warning'] = wording
+    result.setdefault('detail', excerpt(' | '.join([*said, *unpinned]), 400))
+    return result
+
+
+def _check(settings, deadline, spec) -> dict:
+    """真连那两步本身。结论由 `check` 统一配上这一次的诊断,这儿只管判这一步。"""
+    import time
+
+    from kb.feeds import registry as reg
+    from kb.youtube import media
+    from kb.youtube.channels import VIDEO_ID
+
+    base = readiness(settings)
+    if not base['ready']:
+        return {**base, 'checked': True}
+    deadline = deadline or (time.monotonic() + 120)
+    source = next((item for item in reg.subscriptions('youtube') if item['enabled']), None)
+    if not source:
+        return {'ready': False, 'code': 'no_channel', 'message': describe('no_channel', spec),
+                'browser': spec, 'checked': True}
+    try:
+        listed = media.channel_videos(source, settings, deadline, lambda: False, limit=1)
+    except Exception as error:
+        # 列频道这一步本来不需要登录态,所以它失败时只认和这一步对得上的那几档(见下面的
+        # 白名单);其余一律算连不上,不拿它冒充「没登录」(那会把人送去反复登录)。
+        code = coded(error)
+        # 本机上限那一档照旧说它自己(说成「连不上」会让人去查网络)。
+        code = code if code in ('cookie_unreadable', 'bot_wall', 'rate_limited', CAPPED) else 'unreachable'
+        return {'ready': False, 'code': code, 'browser': spec, 'checked': True,
+                'message': describe(code, spec), 'detail': evidence(error)}
+    video_id = next((item['video_id'] for item in listed if VIDEO_ID.fullmatch(item['video_id'])), '')
+    if not video_id:
+        return {'ready': False, 'code': 'unreachable', 'browser': spec, 'checked': True,
+                'message': describe('unreachable', spec),
+                'detail': f"频道 {source['name']} 这一轮没有列出任何视频"}
+    row = {'video_id': video_id, 'entry': {'url': 'https://www.youtube.com/watch?v=' + video_id}}
+    try:
+        media.probe(row, settings, deadline, lambda: False, force=True)
+    except Exception as error:
+        code = coded(error)
+        return {'ready': False, 'code': code, 'browser': spec, 'checked': True,
+                'message': describe(code, spec), 'detail': evidence(error)}
+    # `confirmed` 和 `ready` 是两件事:ready=「这一轮没撞上任何已知故障」,confirmed=「那份
+    # 登录态被证实有效」。后者拿不到证据,如实报 False,面板按它显示中性而不是绿色结论。
+    # 这一份的警告由 `check` 配上。
+    return {'ready': True, 'confirmed': False, 'code': 'metadata_ok', 'browser': spec,
+            'checked': True, 'message': describe('metadata_ok', spec)}
