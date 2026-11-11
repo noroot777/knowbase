@@ -180,7 +180,7 @@ class GrabCliInputTests(GrabCliCase):
     def test_many_distinct_addresses_are_deduped_without_comparing_pairs(self):
         """**去重不许两两比较。** `not in 列表` 那一版每条都跟前面所有条比一遍 ——
         一次给上万条互不相同的地址时是平方级。出路是**集合判在不在、列表保顺序**
-        (`grab_input.dedupe`,参数和标准输入两个来源共用它)。
+        (`grab_cli.dedupe`,参数和标准输入两个来源共用它)。
 
         规模要够:两万条时列表那一版 0.62 秒(还在阈值内),四万条 2.62 秒 ——
         长度翻倍耗时四倍。少给一半,把集合换回列表一条都不红。

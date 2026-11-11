@@ -66,12 +66,11 @@ class GrabCommandTest(unittest.TestCase):
         self.bin = base / "bin"
         for d in (self.vault, self.bin):
             d.mkdir(parents=True)
-        # **四个文件一套**(入口 + 通道层 + 输入层 + 输出层):单文件 700 行的上限
-        # 之下按职责拆的,少拷一个,隔离环境里那条命令一 import 就炸,而红出来的话
-        # 指不到「夹具没拷全」这件事。`kb.sh` 自己 source 的那些由夹具现算补齐
+        # **两个文件一套**(入口 + 通道层):少拷一个,隔离环境里那条命令一 import 就炸,
+        # 而红出来的话指不到「夹具没拷全」这件事。`kb.sh` 自己 source 的那些由夹具现算补齐
         # (同一个形态在它身上也发生过,见 tests/kb_sh_fixture.py)。
         kb_sh_fixture.install(self.root, *(f"scripts/{name}" for name in (
-            "grab_cli.py", "grab_http.py", "grab_input.py", "grab_say.py")))
+            "grab_cli.py", "grab_http.py")))
         self.log = base / "uv.log"
         self.port = _free_port()
         stub = self.bin / "uv"

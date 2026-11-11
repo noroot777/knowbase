@@ -1,7 +1,7 @@
 # 手动收录:给一条链接,内容抓进知识库
 
 管 `kb/feeds/grab.py`、`grab_page.py`、`grab_store.py`、`kb/web/grab_api.py`、`kb/static/js/grab.js`,以及
-非网页入口 `./kb.sh grab`(`scripts/grab_cli.py` / `grab_http.py` / `grab_input.py` / `grab_say.py`)和
+非网页入口 `./kb.sh grab`(`scripts/grab_cli.py` / `grab_http.py`)和
 skill `kb-grab`。准入那八道和订阅正文补抓共用一份,补抓那一侧怎么落地见 `fulltext.md`。
 
 ## 硬约束
@@ -365,10 +365,9 @@ skill `kb-grab`。准入那八道和订阅正文补抓共用一份,补抓那一�
   (只补后半条链)、`/api/grab/state`(只读事实)、`/api/pipeline/status`。**不许进程内
   `import kb.feeds.grab` 自己抓**:判断会在两处各写一遍;而且管道跑在 kb-web 进程内,进程外抓完内容只留在
   feeds.db 里、检索不到。所以 `cmd_grab` 第一件事是 `web_start`。
-- **实现按职责拆成四份,判据仍然只有一份**:`grab_cli.py`(参数、`verdict` / `settle`、批量编排)、
-  `grab_http.py`(装配地址、四条路、回包校验)、`grab_input.py`(`WHOLE_LINE`、`NotAnAddress`、
-  `dedupe`)、`grab_say.py`(终态词表、人读那行字、`--json` 记录)。要把这条路拷到别处用,**四个文件
-  一起拷**(少一个一 import 就炸,而红出来指不到「没拷全」)。
+- **实现是两份,判据仍然只有一份**:`grab_cli.py`(参数、输入的 `WHOLE_LINE` / `NotAnAddress` / `dedupe`、
+  `verdict` / `settle`、批量编排、终态词表与 `--json` 记录)、`grab_http.py`(装配地址、四条路、回包校验)。
+  要把这条路拷到别处用,**两个文件一起拷**(少一个一 import 就炸,而红出来指不到「没拷全」)。
 - **没有「批量从文件导入」的子命令**:`-` 认标准输入,`pbpaste | ./kb.sh grab -` 够用。
 
 **输入:地址由调用方给定**
@@ -388,7 +387,7 @@ skill `kb-grab`。准入那八道和订阅正文补抓共用一份,补抓那一�
   `--state` 走同一条解析。
 - **协议名不分大小写**(`WHOLE_LINE` 带 `re.I`):漏掉的话 `HTTPS://…` 不算一条地址,整段输入当场以 2
   退出。
-- **顺序去重用集合判在不在、列表保顺序,判据只有一份**(`grab_input.dedupe`,参数和标准输入共用)。
+- **顺序去重用集合判在不在、列表保顺序,判据只有一份**(`grab_cli.dedupe`,参数和标准输入共用)。
   `not in 列表` 是平方级(四万条 2.62 秒);回归按四万条钉,两万条那个规模换回列表不红。
 
 **参数与外壳**

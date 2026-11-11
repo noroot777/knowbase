@@ -14,12 +14,14 @@ feeds.db 里、检索不到。所以和面板那颗按钮打同一个接口,服�
 回包没送达 ≠ 后端没存下来:去问一次 state,问不到就如实说「结果不确定,再投一次是
 安全的」(重投按 URL 去重)。
 
-纯标准库(`kb.sh` 用 `$BOOT_PY` 跑它,不依赖 venv)。同目录的 `grab_http.py`(通道)、
-`grab_input.py`(输入)、`grab_say.py`(输出)和它是一套,拷到别处用要四个文件一起拷。
+纯标准库(`kb.sh` 用 `$BOOT_PY` 跑它,不依赖 venv)。同目录的 `grab_http.py`(通道)和它是一套,
+拷到别处用要两个文件一起拷。
 """
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -31,10 +33,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from grab_http import (                                              # noqa: E402
     API_DEFAULT, GRAB_HTTP_SECONDS, READ_HTTP_SECONDS, ApiDown, ApiRefused,
     bad_api, get_state, normalize_api, pipeline_idle, post_grab, post_restore)
-from grab_input import (                                            # noqa: E402
-    NotAnAddress, dedupe, whole_line)
-# 输出层在 `grab_say.py`;`line_of` / `record_of` 是有意的再导出,引用方从本模块取。
-from grab_say import _emit, line_of, record_of                       # noqa: E402,F401
 
 #: 等「写进知识库」那一步的默认上限。done 只要 export+index(不等 extract 调模型)。
 SETTLE_SECONDS = 120
@@ -46,6 +44,115 @@ MAX_RENEWS = 2
 #: 跑着的 kb-web 比代码旧时,收尾那句话要补的半句。只提示,不代劳(重启会打断正在跑的管道)。
 _STALE_SERVER = ('；补这一步的接口跑着的那个 kb-web 还没有（它比代码旧）——'
                  '`./kb.sh restart` 之后再 `--state` 查一次')
+
+
+# ---- 输入:一行一条地址,原样交出去 ----
+# 只认「这一行整个是不是一条地址」,不认地址合不合法(后者只有后端 `grab.normalize` 说得准)。
+# 不从一段文字里挑链接:挑地址是调用方(大模型,skill `kb-grab`)那一步的活;自己找链接的判据等于
+# CommonMark 规范,而猜错不可恢复(见 `docs/decisions/link-grab.md` 的「为什么输入层不解析 Markdown」)。
+# 不合格的那一行整体报错(`NotAnAddress`),不跳过、也不原样发:跳过会静默漏掉夹在里面的那一条,
+# 原样发会部分成功、看不出哪条算哪条;报错的代价只是重贴一次。
+
+#: 「这一行整个就是一条地址」,判据只有这一份。协议名钉死 http/https:别的后端收不了。
+WHOLE_LINE = re.compile(r'^https?://\S+$', re.I)
+
+#: 回显那一行时截到多长。剪贴板里可能是一整篇文章,整行打出来会淹掉后面那句出路。
+_SNIP = 120
+
+
+class NotAnAddress(ValueError):
+    """标准输入里有一行不是一条地址。失败关闭:一个请求都不发。
+
+    带着行号和那一行的开头 —— 「第几行」是用户唯一能据以改输入的信息。
+    """
+
+    def __init__(self, line_no: int, line: str) -> None:
+        self.line_no, self.line = line_no, line
+        shown = line if len(line) <= _SNIP else line[:_SNIP] + '…'
+        super().__init__(
+            f'标准输入第 {line_no} 行不是一条地址:「{shown}」\n'
+            '这条入口只收一行一条地址。要从一段文字里挑出链接,交给大模型挑'
+            '(它会一条一个参数传进来),或者用网页端的「手动收录」。')
+
+
+def whole_line(line: str) -> bool:
+    """这一行整个就是一条地址吗(是的话原样交后端,一个字符都不动)。"""
+    return bool(WHOLE_LINE.match(line))
+
+
+def dedupe(items) -> list[str]:
+    """按出现顺序去重,空串丢掉。集合判在不在、列表保顺序(输入可能上万条,不用 `not in 列表`)。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for one in items:
+        if one and one not in seen:
+            seen.add(one)
+            out.append(one)
+    return out
+
+
+# ---- 输出:把收敛完的那几条说成终端上的话,或者一行 JSON ----
+# 这一层不做任何判断:`status` 是 `verdict` 收敛好的终态,这里只管每一档各说自己那句话、
+# 把后端那几个事实原样透出去。
+
+#: 终态词 → 终端上那个前缀。每一档都有自己的话,不许几档共用一句
+#: (「已存下」和「已写入知识库」混成一句就是谎报,用户搜不到)。
+_LABELS = {
+    'saved': '已写入知识库',
+    'duplicate': '早就在知识库里了',
+    'pending': '已存下，还没写进知识库',
+    'bad_content': '收下的那一份看不出是正文',
+    # 「没换成」和「内容不合格」是两个事实:库里那一份本来是正文、没坏,不许说成质量问题。
+    'unchanged': '库里那一份没动',
+    # 「收下了然后没了」和「压根没收下」是两件事:前者再投一次是重新抓一篇。
+    'gone': '收下了，现在不在库里',
+    'failed': '没收下',
+    'unknown': '结果不确定',
+    'absent': '还没收进来',
+    'not_tried': '还没投',
+}
+
+
+def line_of(it: dict) -> str:
+    """一条的人读形态:状态词 + 标题,下一行地址,再一行那句话。"""
+    label = _LABELS.get(it['status'], it['status'])
+    head = f"{label}  {it.get('title') or ''}".rstrip()
+    rows = [head, f"  {it['url']}"]
+    if it.get('detail'):
+        rows.append(f"  {it['detail']}")
+    return '\n'.join(rows)
+
+
+def record_of(it: dict) -> dict:
+    """一条的机读形态(JSONL 一行)。skill `kb-grab` 读的就是这个。
+
+    `status` 是收敛之后的终态,另把后端那几个事实原样透出,调用方要能自己复核。
+    """
+    res, state = it.get('res') or {}, it.get('state') or {}
+    return {'url': it['url'], 'status': it['status'], 'title': it.get('title') or '',
+            'detail': it.get('detail') or '', 'label': _LABELS.get(it['status'], it['status']),
+            # 缺证据不是 0:回包丢了的那一次可能真的新建了一条,那时给 `null`。
+            'added': res.get('added', 0) if res else None,
+            'duplicate': bool(res.get('duplicate')),
+            'replaced': res.get('replaced'), 'kind': state.get('kind') or res.get('kind') or '',
+            # 没查过不许编码成「确认未完成」:幂等那一档不查 state,而回包里就有
+            # `done=true`,只看 state 会输出 `duplicate` 配 `done=false`。
+            'done': bool(state.get('done', res.get('done'))),
+            'content_ok': state.get('content_ok', res.get('content_ok')),
+            'owing': state.get('owing', ''), 'exported': state.get('exported'),
+            'stored': state.get('stored'), 'indexed': state.get('indexed'),
+            'refetch': bool(it.get('refetch')), 'renews': it.get('renews', 0)}
+
+
+def _emit(items: list[dict], as_json: bool) -> None:
+    for it in items:
+        print(json.dumps(record_of(it), ensure_ascii=False) if as_json else line_of(it))
+    if not as_json and len(items) > 1:
+        tally: dict[str, int] = {}
+        for it in items:
+            tally[it['status']] = tally.get(it['status'], 0) + 1
+        parts = [f'{n} 条{_LABELS.get(s, s)}' for s, n in tally.items()]
+        print(f"共 {len(items)} 条:" + '、'.join(parts))
 
 
 def renew(api: str, it: dict, *, timeout: float) -> None:
@@ -329,7 +436,7 @@ def _targets(args: argparse.Namespace) -> list[str]:
     out: list[str] = []
     for raw in args.url:
         out.extend(_from_stdin() if raw == '-' else [raw.strip()])
-    # 去重的口径在输入层(`grab_input.dedupe`),这边不再写一遍。
+    # 去重的口径只有 `dedupe` 一份,这边不再写一遍。
     return dedupe(out)
 
 
@@ -337,7 +444,7 @@ def _from_stdin() -> list[str]:
     """标准输入:一行一条地址,逐行原样交出去。
 
     空行跳过,前后空白剥掉;余下每一行都得整个就是一条地址,否则 `NotAnAddress`
-    (退出 2、指出第几行、一个请求都不发)。不从一段文字里挑链接,理由见 `grab_input`。
+    (退出 2、指出第几行、一个请求都不发)。不从一段文字里挑链接,理由见上面输入那一段。
     """
     out: list[str] = []
     for no, line in enumerate(sys.stdin.read().splitlines(), 1):
