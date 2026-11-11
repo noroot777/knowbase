@@ -223,7 +223,7 @@ def connect(db_path: Path | None = None, *,
     """
     db_path = db_path or config.db_path()
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    # `uri=True` 是为了这条连接上后来的 ATTACH(`extract_optin.attached_feeds` 以只读挂
+    # `uri=True` 是为了这条连接上后来的 ATTACH(`extract._attached_feeds` 以只读挂
     # feeds.db):ATTACH 认不认 `file:…?mode=ro` 取决于连接有没有带 SQLITE_OPEN_URI,
     # 显式开,不押在 SQLite 的构建选项上。开了之后主库路径也必须是规范 URI(见 `db_uri`)。
     conn = sqlite3.connect(db_uri(db_path), uri=True, timeout=30,

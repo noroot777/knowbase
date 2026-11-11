@@ -208,7 +208,7 @@
 - **公众号采集**(要读 Mac 绿泡泡客户端的库)和 **X 浏览器通道**在 Windows 上做不到,两条都是**显式报
   错,不是静默降级**。`sync` 整轮、主检出上的 `graph` 没在 Windows 上验过。
 - **DB 路径分隔符是产品代码的静默丢数据,尚未修。** `documents.path` / `feed_items.path` 用
-  `str(path.relative_to(config.vault_root()))`,Windows 上是反斜杠,而 `extract_optin.FEED_DOC_PATH` 写死正斜
+  `str(path.relative_to(config.vault_root()))`,Windows 上是反斜杠,而 `extract._FEED_DOC_PATH` 写死正斜
   杠 —— JOIN 到 0 行,开着提取的订阅一篇都排不进队列,面板显示「待提取 0 篇」。**不许只修
   `feeds/sync.py` 一处**(还有 `kb/scanner.py`、`kb/collectors/wechat_documents.py`、`kb/projects.py`、
   `kb/web/chat_api.py`、`kb/scan_evidence.py`、`kb/scan_status.py`):只修一处会让同一份 md 在库里多出

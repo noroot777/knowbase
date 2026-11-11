@@ -97,7 +97,7 @@ def body_version(text: str) -> str:
     口径只有这一份:`/api/doc`、图鉴条目详情、独立阅读页按它告诉前端「你看到的是哪一版
     正文」,片段收藏落库前按盘上此刻那一份再算一次,相等才落 `origin=doc`。
     不用 `file_hash`:提取回写只动 frontmatter,按整份文件算会把回写那一刻的收藏误拒。
-    和 `kb.extract_version.body_fingerprint` 是同一个数却各写一份:两个判据各自演进。
+    和 `kb.extract.body_fingerprint` 是同一个数却各写一份:两个判据各自演进。
     """
     return body_version_of(parse_frontmatter(text)[1])
 

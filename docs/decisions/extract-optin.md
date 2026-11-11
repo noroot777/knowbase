@@ -1,7 +1,7 @@
-# 订阅级的提取开关(kb/extract.py 的 pending_docs + extract_optin.py)
+# 订阅级的提取开关(kb/extract.py 的 pending_docs 与 _attached_feeds)
 
 管 feeds 那几类来源要不要买提取:`subscriptions.extract` 这一列、`kb/extract.py` 的 `pending_docs` 里那道闸、
-`kb/extract_optin.py`(从 kb.db 只读挂上 feeds.db 做 JOIN),以及读不到 feeds.db 时提取阶段怎么收场。
+同一个文件里的 `_attached_feeds`(从 kb.db 只读挂上 feeds.db 做 JOIN),以及读不到 feeds.db 时提取阶段怎么收场。
 
 ## 硬约束
 
@@ -68,7 +68,7 @@
 ### 两个库之间唯一的接缝
 
 - **`source/<kind>/<item_key>.md` 是一条隐式契约**:由 `sync._export` 落盘(`root / (item['key'] + '.md')`),由
-  `extract_optin.FEED_DOC_PATH` 在 SQL 里重建。`_export` 哪天改了落盘路径(换目录、换文件名、加一层子目录),这边会
+  `extract._FEED_DOC_PATH` 在 SQL 里重建。`_export` 哪天改了落盘路径(换目录、换文件名、加一层子目录),这边会
   **静默**匹配不上:那条订阅即使开着提取也一篇都排不进队列(方向上可恢复,但没人会发现)。回归要真跑一遍
   `sync.export` 再按 SQL 里那个拼法反查,不能只用自己按约定摆的 md。
 

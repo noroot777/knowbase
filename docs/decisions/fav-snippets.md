@@ -142,7 +142,7 @@
     收藏入口堵住(维护锁被别人拿着时,没有 path 的日报片段照旧 200)。
 - **版本号只认正文,不许用整份文件的哈希。** `body_version` 只哈希 `parse_frontmatter` 之后那一段;按
   `file_hash`(`documents.content_hash`)算的话,提取回写(只往 frontmatter 补 tags、写 extracted_at)那一刻
-  的收藏会被误拒。它和 `kb.extract_version.body_fingerprint` 算的是同一个数却各写一份,判的不是同一件事。
+  的收藏会被误拒。它和 `kb.extract.body_fingerprint` 算的是同一个数却各写一份,判的不是同一件事。
 - **报版本号的各处和落库前再算的那一处,读法必须同一份**(`scanner.read_md_text`,解码一律
   `errors="replace"`)。一处严格、一处 replace,文件里一个坏字节就算出两个版本,把好收藏误拒成「原文已更新」。
 - **拒绝的三种形态各报各的:404 不在了 / 503 读不出来(或等不到锁,没法核对)/ 409 已经是另一版**,口径同

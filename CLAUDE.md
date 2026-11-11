@@ -201,7 +201,7 @@
 | 起跑弹窗里勾哪几段、跑完出不出日报(`kb/static/js/pipe_stages.js`、`pipe_setup.js`) | `sync-entry.md` |
 | 大模型阶段配置、`secrets.json`(`kb/llm_stages.py`、`kb/llm.py`) | `llm-stages.md` |
 | 软广判定与「正文空」判定(`kb/extract.py`、`kb/extract_promo.py`、`kb/extract_writeback.py`、`scripts/promo_backfill.py`) | `promo.md`、`body-gap.md` |
-| 条目化提取的开关(`kb/extract_optin.py`) | `extract-optin.md` |
+| 条目化提取的开关(`kb/extract.py` 的 `pending_docs` / `_attached_feeds`) | `extract-optin.md` |
 | wiki 层、三张图谱、归类缓存与发布(`scripts/wiki/`) | `catgraph.md` |
 | 测试探针起无头浏览器(`tests/probe_shell.mjs`、`tests/headless.py`) | `probe-shell.md` |
 | 本地回归怎么分层跑、浏览器闸门(`./kb.sh test`、`tests/tiers.py`、`tests/headless.py` 的 `requires_headless`) | `test-tiers.md` |

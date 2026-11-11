@@ -18,7 +18,9 @@ gate、检索、wiki)一律读这一列。
 
 from __future__ import annotations
 
+import hashlib
 import re
+from contextlib import contextmanager, suppress
 from datetime import datetime
 
 from kb import config
@@ -33,19 +35,10 @@ from kb.extract_llm import (  # noqa: F401  (原样再导出,见上面那段)
     BODY_HEAD, BODY_TAIL, PROMO_HEAD, PROMO_LEVELS, PROMO_TAIL, clip_body,
     extract_with_llm, judge_promo, normalize_promo)
 
-# feeds 来源那道「要不要买提取」的闸用到的零件;判据本身在下面的 `pending_docs`(唯一口径)。
-from kb.extract_optin import (  # noqa: F401  (原样再导出)
-    FEEDS_ALIAS as _FEEDS_ALIAS, FEED_DOC_PATH as _FEED_DOC_PATH,
-    attached_feeds as _attached_feeds, feed_kinds as _feed_kinds)
-
 # 软广那一族的落库与交付在 `extract_promo`,回写碰 md 文件的那三件事在 `extract_writeback`;
 # 协调(取锁、确认这一篇还在、按判定对齐软广那行)留在本文件的 `writeback_extraction`。
 from kb.extract_writeback import (  # noqa: F401  (原样再导出)
     refresh_content_hash, remove_writeback_tag, writeback_tags)
-# 输入版本判据那一族。
-from kb.extract_version import (  # noqa: F401  (原样再导出)
-    StaleBody, _input_moved, _require_current_input, _still_indexed,
-    body_fingerprint, input_fingerprint, model_input)
 from kb.extract_promo import (  # noqa: F401  (原样再导出)
     PROMO_TAG, PromoTagNotAligned, align_promo_tag, commit_promo,
     disk_input_indexed, mark_promo_tag_pending, promo_tag_in_md,
@@ -157,6 +150,91 @@ def extraction_tags(data: dict) -> list[str]:
     if (data.get("promo") or {}).get("level") == "hard":
         tags.append(PROMO_TAG)
     return tags
+
+
+# ---- 提取结果和它的输入绑在一起:「这次结果针对的那组输入还是当前那一组吗」 ----
+# 这里只有判据;协调(取维护锁、`BEGIN IMMEDIATE`、落库、回写)在 `commit_extraction`。
+
+class StaleBody(Exception):
+    """这次提取结果针对的那份正文已经不是当前那一份了 —— 结果作废。不是故障:
+    `extracted_at` 不写,这一篇留在待提取集合里下一轮重提,不记失败。"""
+
+
+def body_fingerprint(text: str) -> str:
+    """一份正文的指纹,口径只有这一份(提取开始时算一次,落库前按索引里那份再比)。"""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def input_fingerprint(title: str, account: str, body: str) -> str:
+    """喂给模型的那一组输入的指纹:标题 + 账号 + 正文(三样都进 prompt,必须一起钉)。
+    分隔符 `\x00` 不会出现在 `normalize_body` 过的正文里,三段拼不出歧义。"""
+    return body_fingerprint("\x00".join((title, account, body)))
+
+
+def model_input(conn, path: str) -> dict:
+    """一篇文章喂给模型的那组输入 + 它的指纹,三条提取路径(管道 `_extract_one`、
+    `kb extract`、`scripts/extract_parallel.py`)的唯一取样点,不要在外面自己拼。
+
+    返回 `doc_input_snapshot` 那四样(title / account / version / body,一条语句一个
+    快照,必须同属一版)加 `seen`(= `input_fingerprint`)。不在库里时给全空快照,
+    由 `body_gap` 归到「正文空」。
+    """
+    from kb import store
+    snap = store.doc_input_snapshot(conn, path) or {
+        "path": path, "title": "", "account": "", "version": "", "body": ""}
+    snap["seen"] = input_fingerprint(snap["title"], snap["account"],
+                                     snap["body"])
+    return snap
+
+
+def _input_moved(conn, path: str, input_seen: str, *,
+                 file_must_match: bool = True) -> str:
+    """这次结果针对的那组输入还是当前那一组吗 —— 变了就返回一句原因。口径只有这一份
+    (落库前 `_require_current_input`、回写前 `writeback_extraction`、软广补判都过它)。
+
+    两道各管一种交错,缺一不可;漏过去的后果是 `extracted_at` 落在旧输入上,不会自己纠正:
+    ① 索引还没扫到当前这份 md(`content_hash` 对不上文件)—— 导出完、索引没跟上。
+    ② 索引里那组输入已经不是我读到的那一组 —— 模型回包晚于全文更新。
+    ② 问在 ① 前面:它只读库、一定问得出结果,不能被 ① 的读取失败跳过。
+
+    `file_must_match=False` 只关 ①(它把只改 frontmatter 的改动也算版本不对,软广
+    补判那一侧改由 `kb.extract_promo.disk_input_indexed` 回答)。
+
+    ① 读文件时:`FileNotFoundError` 放行(交给回写那道锁内复查),别的读取失败一律
+    判作废 ——「没读到」不等于「证明了没变」,误报的代价只是下一轮重提。
+    """
+    # 一条语句一个快照:拆成几句读的话,② 比的标题和正文可能来自两版。
+    if model_input(conn, path)["seen"] != input_seen:
+        return "喂给模型的输入已更新(标题/账号/正文),提取结果作废"
+    if file_must_match:
+        from kb import store
+        from kb.scanner import file_hash
+        try:
+            text = (config.vault_root() / path).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""               # 见 docstring:这一档交给回写那道锁内复查
+        except OSError as e:
+            return f"磁盘上这一份 md 读不出来({e}),证不明索引已经扫到它,提取结果作废"
+        if store.doc_needs_reindex(conn, path, file_hash(text)):
+            return "索引还没扫到当前这份 md,提取结果作废"
+    return ""
+
+
+def _require_current_input(conn, path: str, input_seen: str) -> None:
+    """落库之前确认模型输入还是当前那一组,对不上抛 `StaleBody`。要由
+    `commit_extraction` 把它和写入圈进同一个维护锁 + 写事务,单独跑不构成保证。"""
+    reason = _input_moved(conn, path, input_seen)
+    if reason:
+        raise StaleBody(f"{reason}: {path}")
+
+
+def _still_indexed(conn, doc_path: str) -> bool:
+    """这一篇此刻还在 vault、也还在库里吗。只在持着维护锁时问才有意义。"""
+
+    if not (config.vault_root() / doc_path).exists():
+        return False
+    return conn.execute("SELECT 1 FROM documents WHERE path=? LIMIT 1",
+                        (doc_path,)).fetchone() is not None
 
 
 def writeback_extraction(conn, doc_path: str, data: dict,
@@ -315,6 +393,67 @@ def mark_no_body(conn, path: str, version: str) -> bool:
         "UPDATE documents SET no_body_hash = ? WHERE path = ? AND content_hash = ?",
         (version, path, version))
     return cur.rowcount > 0
+
+
+# ---- 订阅级的「要不要买提取」:feeds 来源那道闸的零件(判据本身在下面的 `pending_docs`) ----
+
+# feeds 那几类来源的 vault 路径:`sync._export` 写的是
+# `<vault>/source/<kind>/<item_key>.md`,`documents.path` 存的是它相对 vault 根的那一截。
+# 订阅开关在 feeds.db、文档在 kb.db,两边只能靠这个拼法对上 —— 一条隐式契约:
+# `_export` 改了落盘路径,这里会静默匹配不上,开着提取的订阅一篇都排不进队列。
+_FEED_DOC_PATH = "'source/' || s.kind || '/' || si.item_key || '.md'"
+# ATTACH 的别名。取一个不会和 kb.db 自己的 schema 撞的名字。
+_FEEDS_ALIAS = "feedsreg"
+
+
+def _feed_kinds() -> set[str]:
+    """feeds 那几类来源的名字。`documents.source` 对它们存的就是 kind
+    (`config.sources()` 里 `Source(name=kind, ...)`),所以两边能直接比。"""
+    from kb.source_types import feed_types
+    return set(feed_types())
+
+
+@contextmanager
+def _attached_feeds(conn):
+    """把 feeds.db 以只读挂到这条 kb.db 连接上,出去时一定摘掉。
+
+    ATTACH 只用于只读 JOIN,**写入绝不跨库**:WAL 下跨库事务不是原子的,`mode=ro` 让它
+    物理上做不到(见 `docs/decisions/extract-optin.md`)。地址必须是 `db_uri` 给的规范
+    URI(路径里的 `#`/`?` 否则会被当成 fragment / query,打开的是另一个库,`mode=ro` 也
+    一起丢),`conn` 要带 SQLITE_OPEN_URI 才认它;地址走参数绑定,不拼字符串(冗余带,
+    别删)。进来之前先 DETACH 一次:上一次没摘干净的话同名 ATTACH 会报「already in use」。
+    """
+    from kb.feeds import registry as reg
+    from kb.store import db_uri
+    uri = db_uri(reg.db_path()) + "?mode=ro"
+    with suppress(Exception):
+        conn.execute(f"DETACH DATABASE {_FEEDS_ALIAS}")
+    # 先只读挂上去看一眼,再决定要不要跑迁移;不许先 `reg.db()` 后 ATTACH:
+    # ① `reg.db()` 会建表、补种默认订阅,碰上被截成 0 字节的 feeds.db 会把它重建成
+    #    全新的空库,JOIN 正常返回 0 条 —— 该去恢复备份的状态成了「没有待提取」。
+    # ② 它每次都要抢一次 feeds.db 的写锁,而这个函数在面板每次刷新那条路上。
+    # 判据是「挂上来之后有没有 `subscriptions` 表」:空库和垃圾文件过不了,旧库过得了
+    # (只是少一列)。`mode=ro` 保证这一路不会建出任何东西。
+    conn.execute(f"ATTACH DATABASE ? AS {_FEEDS_ALIAS}", (uri,))
+    try:
+        cols = {r[1] for r in conn.execute(
+            f"PRAGMA {_FEEDS_ALIAS}.table_info(subscriptions)")}
+        if not cols:
+            raise LookupError(
+                f"订阅库里没有 subscriptions 表,不像是一个可用的订阅库:{reg.db_path()}")
+        if "extract" not in cols:
+            # 补列迁移要先于这次只读 JOIN:`subscriptions.extract` 只在 `reg.db()` 里
+            # 补,没碰过注册库就 JOIN 会报 `no such column`。借 `reg.db()` 跑一遍
+            # (幂等,口径只有那一份)。只读的这一份要先摘掉,否则同一进程里一边挂着
+            # 只读快照一边写它。
+            conn.execute(f"DETACH DATABASE {_FEEDS_ALIAS}")
+            with reg.db():
+                pass
+            conn.execute(f"ATTACH DATABASE ? AS {_FEEDS_ALIAS}", (uri,))
+        yield
+    finally:
+        with suppress(Exception):
+            conn.execute(f"DETACH DATABASE {_FEEDS_ALIAS}")
 
 
 def pending_docs(conn, limit: int = 0) -> list:

@@ -2,8 +2,8 @@
 
 管 feed 只给跳转壳时顺着原文链接补正文的那条链:`kb/feeds/fulltext.py`(队列、计次、写回)、`readable.py`(正文提取器)、
 `grab_page.admit` / `page_gate.py`(准入)、`markdown_source`、`scripts/feed_fulltext_recheck.py`(存量复查)、
-`scripts/feed_held_cli.py`(挂起的人工出口),以及提取结果与输入版本绑定那一族(`kb/extract_version.py`、
-`extract.commit_extraction`)。
+`scripts/feed_held_cli.py`(挂起的人工出口),以及提取结果与输入版本绑定那一族(`kb/extract.py` 的
+`_input_moved` / `commit_extraction`)。
 
 ## 硬约束
 
@@ -382,9 +382,8 @@
     连同 `extracted_at` 落在新内容上,误报只是下一轮重提一次、漏报是永久的。**索引指纹那一道(②)要问在读磁盘那一道
     (①)前面**:它只读库、一定问得出结果,反过来排,一次读取失败会把它一起跳过。
   - 回归 `tests/test_extraction_body_version.py`、`tests/test_input_unreadable.py`。
-- **判「还是不是同一组输入」那一族住在 `kb/extract_version.py`**(`input_fingerprint` / `model_input` / `_input_moved` /
-  `_require_current_input` / `_still_indexed` / `StaleBody`),`kb.extract` **原样再导出**它们,`extract.model_input` 这些
-  写法和打桩照旧有效。
+- **判「还是不是同一组输入」那一族住在 `kb/extract.py`**(`input_fingerprint` / `model_input` / `_input_moved` /
+  `_require_current_input` / `_still_indexed` / `StaleBody`),只有判据;协调在 `commit_extraction`。
 - **`documents.content_hash` 的口径是 `scanner.file_hash`**(索引、`refresh_content_hash`、版本校验共用)。**手摆
   `documents` 行的测试摆盘必须按它算 `content_hash`**,否则摆出来的是生产里不存在的「索引还没扫到」状态,落库校验会
   如实把提取作废。`_extract_pass` 的 `stats` 一律用 `pipeline_stages._new_extract_stats()` 构造,不许手抄键集合。
