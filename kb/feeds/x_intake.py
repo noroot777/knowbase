@@ -438,10 +438,12 @@ class Intake:
 
     def _run(self):
         with self.metrics.phase('prepare'):
+            swept = False  # 全库清扫一轮一次;落在哪个账号头上无所谓,只认「提交过没有」
             for source in self.sources:
                 try:
                     store.prepare([source], 'browser' if self.channel == 'attach' else self.channel, self.now,
-                                  deadline=self.metrics.network_deadline)
+                                  deadline=self.metrics.network_deadline, sweep=not swept)
+                    swept = True
                     if (progress := self.progress(source, '准备待办')) and progress.get('unconfirmed'):
                         self.recovery.add(source['id'])
                 except Exception as error:

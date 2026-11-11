@@ -221,9 +221,12 @@ def observed(entries):
     return latest.isoformat() if latest else ''
 
 
-def prepare(sources, channel, now, deadline=None):
+def prepare(sources, channel, now, deadline=None, sweep=True):
+    """`sweep=False`:这一轮的全库清扫(`retention.prune`)已经做过了。它不分账号,
+    而采集是逐账号调进来的(一个账号的本地故障不带掉别的),一轮做一次就够。"""
     with _lock(deadline), db(deadline) as conn:
-        retention.prune(conn, now)
+        if sweep:
+            retention.prune(conn, now)
         for source in sources:
             if not current(conn, source):
                 continue
