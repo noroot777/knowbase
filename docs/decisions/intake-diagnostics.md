@@ -313,7 +313,7 @@
 
 - **拆文件一律「原地再导出」,让原来的名字继续成立**(调用点、`patch.object` 打桩点不用改),搬完逐符
   号对过原文。现状:建表与补列在 `kb/feeds/schema.py`(`reg._migrate` 仍可按名字打桩);补抓判据在
-  `fulltext_scope.py`;人工三个出口 `held` / `release` / `reopen` 在 `fulltext_manual.py`;整批预取在
+  `fulltext_scope.py`;人工三个出口 `held` / `release` / `reopen` 就在 `fulltext.py`;整批预取在
   `kb/feeds/prefetch.py`(**改预算改那一份**,`sync` 上的两个名字只是别名);选源判据在
   `sync_select.py`(只回答「选谁」,不发请求、不写字节);面板骨架在 `diag.js` 的 `CARE_SKELETON`。
 - **`shelf` / `ledger` 不许在模块层 import `registry`**(`registry.SCHEMA` 拼着它们的 `SCHEMA`,会成
