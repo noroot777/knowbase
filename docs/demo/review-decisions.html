@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>重构决定</title>
+<style>
+/* 色板与字体逐值抄自 kb/static/css/base.css 的 :root —— 这是独立产物，不能 import */
+:root{
+  --paper:#F3F5F4; --paper-2:#ECF0EE; --card:#FFFFFF;
+  --ink:#14202B; --ink-2:#3A4750; --muted:#66727C;
+  --line:#DCE3E0; --line-soft:#E9EDEB;
+  --brand:#17604F; --brand-deep:#0E4A3B; --brand-soft:#DFF0E9; --brand-tint:#F0F7F4;
+  --warn:#8A5A22;
+  --font-display:"Songti SC","STSong","Source Han Serif SC","Noto Serif CJK SC",serif;
+  --font-mono:ui-monospace,"SF Mono","SFMono-Regular",Menlo,Consolas,monospace;
+  --font-body:-apple-system,"PingFang SC","Noto Sans SC",sans-serif;
+}
+*{box-sizing:border-box;margin:0}
+body{font:15px/1.7 var(--font-body);background:var(--paper);color:var(--ink);padding:0 24px 96px}
+.wrap{max-width:860px;margin:0 auto}
+button,textarea{font:inherit;color:inherit}
+
+/* 页头：标题 + 同一行上的事实数字 + 两颗按钮 */
+.bar{position:sticky;top:0;z-index:2;background:var(--paper);border-bottom:1px solid var(--line);
+  margin:0 -24px 28px;padding:18px 24px 14px}
+.bar-in{max-width:860px;margin:0 auto;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+h1{font-family:var(--font-display);font-weight:900;font-size:26px;letter-spacing:.5px}
+.fact{font-family:var(--font-mono);font-size:12.5px;color:var(--muted)}
+.saved{font-family:var(--font-mono);font-size:12px;color:var(--brand-deep);margin-left:auto}
+.saved[data-dirty="1"]{color:var(--warn)}
+.btn{font-size:13.5px;line-height:1;border:1px solid var(--line);background:var(--card);
+  border-radius:999px;padding:9px 16px;cursor:pointer}
+.btn:hover{background:var(--brand-tint);border-color:var(--brand-soft)}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn.primary:hover{background:var(--brand-deep);border-color:var(--brand-deep)}
+.btn:focus-visible,.opt:focus-visible,summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+
+/* 分组 */
+.grp{margin-bottom:34px}
+.grp-hd{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.grp-hd h2{font-size:15px;font-weight:600}
+.grp-hd .n{font-family:var(--font-mono);font-size:12px;color:var(--muted)}
+
+/* 一条决定 */
+.card{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--line);
+  border-radius:12px;padding:18px 22px 14px;margin-bottom:12px;transition:border-color .15s}
+.card[data-state="yes"]{border-left-color:var(--brand)}
+.card[data-state="no"]{border-left-color:var(--muted)}
+.card[data-state="no"] h3,.card[data-state="no"] .change{color:var(--muted)}
+.hd{display:flex;align-items:baseline;gap:12px}
+.no{font-family:var(--font-mono);font-size:12px;color:var(--muted);flex:none}
+h3{font-size:16px;font-weight:600;line-height:1.5}
+.change{color:var(--ink-2);font-size:14px;margin:6px 0 14px 31px}
+
+.opts{display:flex;gap:8px;flex-wrap:wrap;margin-left:31px}
+.opt{font-size:13.5px;line-height:1.35;text-align:left;border:1px solid var(--line);background:var(--card);
+  border-radius:999px;padding:7px 14px;cursor:pointer;display:inline-flex;align-items:baseline;gap:7px}
+.opt:hover{background:var(--brand-tint);border-color:var(--brand-soft)}
+.opt .rec{font:11px/1 var(--font-mono);color:var(--brand-deep);font-style:normal}
+.opt[aria-checked="true"]{background:var(--brand);border-color:var(--brand);color:#fff}
+.opt[aria-checked="true"] .rec{color:#CFE7DD}
+.opt[data-kind="no"][aria-checked="true"]{background:var(--ink-2);border-color:var(--ink-2)}
+
+.say{display:block;width:calc(100% - 31px);margin:12px 0 0 31px;resize:none;overflow:hidden;
+  border:0;border-bottom:1px solid var(--line-soft);background:transparent;padding:6px 0;
+  font-size:14px;line-height:1.6;min-height:36px}
+.say::placeholder{color:var(--muted)}
+.say:focus{outline:0;border-bottom-color:var(--brand)}
+
+details{margin:10px 0 0 31px}
+summary{list-style:none;cursor:pointer;font-size:12.5px;color:var(--muted);
+  display:inline-flex;align-items:center;gap:7px;padding:2px 0}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";width:6px;height:6px;border-right:1.4px solid currentColor;
+  border-bottom:1.4px solid currentColor;transform:rotate(-45deg);transition:transform .15s}
+details[open] summary::before{transform:rotate(45deg)}
+summary:hover{color:var(--ink-2)}
+dl{display:grid;grid-template-columns:44px 1fr;gap:8px 12px;margin-top:8px;font-size:13.5px;color:var(--ink-2)}
+dt{color:var(--muted);font-size:12.5px;padding-top:1px}
+dd ul{padding-left:1.1em}
+dd li+li{margin-top:4px}
+code{font-family:var(--font-mono);font-size:12px;background:var(--paper-2);border-radius:4px;padding:1px 5px}
+
+.note{width:100%;min-height:92px;resize:vertical;background:var(--card);border:1px solid var(--line);
+  border-radius:12px;padding:14px 18px;font-size:14px;line-height:1.7}
+.note:focus{outline:0;border-color:var(--brand)}
+.note::placeholder{color:var(--muted)}
+
+@media (max-width:560px){
+  .change,.opts,.say,details{margin-left:0}
+  .say{width:100%}
+  .saved{margin-left:0;width:100%;order:9}
+}
+</style>
+</head>
+<body>
+<header class="bar"><div class="bar-in">
+  <h1>重构决定</h1>
+  <span class="fact" id="fact"></span>
+  <span class="saved" id="saved" role="status"></span>
+  <button class="btn" id="fill" type="button">其余按建议</button>
+  <button class="btn primary" id="save" type="button">保存决定</button>
+</div></header>
+
+<div class="wrap">
+  <main id="list"></main>
+  <textarea class="note" id="note" placeholder="其他想说的"></textarea>
+</div>
+
+<script>
+'use strict';
+// 每条的 opts 第一项不一定是建议项，建议项靠 rec:true 标；kind 只有三种：
+// yes = 照这个做，alt = 做，但换一种做法，no = 不做。读结果的那一方只认 key 和 kind。
+const GROUPS = [
+  {name: '先做', items: [
+    {id: 'fail-class', title: '抓不到和译不了的内容，按原因收场',
+     change: '付费墙、PDF、验证墙后面的链接当轮就按标题和摘要入库，不再连挂三天，也不把同步标红。中转站故障造成的失败不扣重试额度，恢复后自己补上。顺带修掉空回包那句 `NoneType` 报错，被截断的译文不再算成功。',
+     opts: [{key: 'all', kind: 'yes', label: '同意', rec: true},
+            {key: 'gate-keeps-3', kind: 'alt', label: '验证墙仍试三次，其余一次就收'},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['最近三轮每日同步，导出阶段都以失败收尾：15、29、24 条，同一批链接连出现三天。',
+                '11-04 你重跑了 7 条，40 秒后把同样 7 条「不再收录」；11-03 一次搁置 766 条。',
+                '所有模型错误被压成同一句 `RuntimeError`，调用方分不出该不该重试。'],
+     scope: '`kb/llm.py`、`kb/llm_openai.py`、`kb/feeds/translate.py`、`fulltext.py`、`fulltext_scope.py`、`export_meta.py`，百行量级。`docs/decisions/fulltext.md` 里「确定关卡留在原重试语义」那条跟着改。',
+     verify: '打桩 503，额度不变、下一轮照旧重试；喂 PDF 和付费墙页，当轮按壳入库、阶段不红。反过来钉：超时仍重试，内容被拒仍计次。上线后看每日那一轮导出是否转绿。'},
+    {id: 'requeue-220', title: '10 月故障留下的 220 条英文内容放回翻译',
+     change: '三次中转站故障（10-19、10-24、10-29）耗尽了它们的重试额度，现在以英文躺在库里，11-03 被一并搁置。放回后重新翻译、重新导出，要花翻译的钱。排在上一条之后做，免得再遇故障又被扣光。',
+     opts: [{key: 'all', kind: 'yes', label: '放回全部 220 条', rec: true},
+            {key: 'social-only', kind: 'alt', label: '只放回大V观点 171 条'},
+            {key: 'skip', kind: 'no', label: '不放回'}],
+     evidence: ['大V观点 171、简报 47、网页专栏 2，重试次数都是 3，错误是 503、Connection error、Request timed out。',
+                '上一次回复里我写的是 218，漏了网页专栏那 2 条。'],
+     scope: '不改代码。解除这 220 条的搁置，走现成的「放回队列」。',
+     verify: '放回后队列里正好是这 220 条；跑完一轮，剩余失败数如实报给你。'},
+    {id: 'readable-wrap', title: '正文提取器不再删掉包着正文的容器',
+     change: 'arxiv、Blogger 和一批 WordPress 页面能抽出正文。开工时我会联网把失败清单里约 10 个真实页面存成测试夹具。',
+     opts: [{key: 'go', kind: 'yes', label: '同意', rec: true},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['提取器按 class 名整棵删容器，不看里面有多少字。`flex-wrap-footer`、`widget Blog`、`elementor-widget-container`、`content-sidebar-wrap` 都命中。',
+                '这一块 30 次提交全在堵误收，没有一次修召回。',
+                'arxiv 和 Blogger 的页面结构是凭记忆对上的，夹具存下来才算证实。'],
+     scope: '`kb/feeds/readable.py` 的 `_strip`，约 10 行。后面的准入判据不动。',
+     verify: '夹具页抽得出正文；现有「验证页不许当正文」的用例照旧拦得住。'},
+    {id: 'gzh-state', title: '条目化的状态文件不再每篇整份重写',
+     change: '条目化阶段少掉几十次 8.78 MB 的整份写盘，状态接口也不再每次整份读它。',
+     opts: [{key: 'batch', kind: 'yes', label: '攒 25 条存一次', rec: true},
+            {key: 'table', kind: 'alt', label: '直接换成 kb.db 里一张表'},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['`scripts/gzh_projects_export.py:327` 每判完一篇存一次。',
+                '`kb/pipeline.py:545` 每次状态请求整份读这个文件，只为数一个数。'],
+     scope: '攒批是两份导出脚本各几行。换表要动两份导出脚本和状态接口。',
+     verify: '中途杀掉进程，最多重判 25 篇；状态接口的计数不变。'},
+    {id: 'yt-meta', title: 'YouTube 候选的热度数据让它追得上',
+     change: '现在每轮花满 120 秒只更新约 10 条，待更新的从 104 涨到 136。目标是待更新不再逐天上涨、同步不变慢，具体做法我开工时量过再定。',
+     opts: [{key: 'go', kind: 'yes', label: '同意，做法你定', rec: true},
+            {key: 'skip', kind: 'no', label: '不动'}],
+     evidence: ['有效期 6 小时，而同步一天一轮，缓存命中恒为 0（`kb/youtube/candidate_metadata.py:13-14`）。',
+                '它对排名质量的实际影响还没量过。'],
+     scope: '`kb/youtube/candidate_metadata.py`，可能连带 `collector.py` 里的预算。',
+     verify: '连跑三天，「待更新」不再上涨，YouTube 那一段耗时不超过现在的 16 分钟。'},
+    {id: 'db-open', title: '订阅库的建表补列每个进程只做一次',
+     change: '面板读数据不再排队等写锁。那条「机器一忙就红」的已知不稳定用例，病根一并去掉。',
+     opts: [{key: 'go', kind: 'yes', label: '同意', rec: true},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['`registry.db()` 每次打开都在写锁里重跑建表补列，调用点约 89 处。',
+                '为绕开它已经另加了 `read_db` 和 122 行的 `read_ready.py`。',
+                '`maintenance-lock.md` 里登记着由此而来的偶发红。'],
+     scope: '`kb/feeds/registry.py`；`read_ready.py` 可随之删掉。',
+     verify: '新库首访照旧建得出表；老进程遇到新列不坏（主干迁移只增不减已覆盖）；那条不稳定用例在高负载下连跑不红。'},
+    {id: 'x-sweep', title: 'X 的过期清扫每轮只跑一次',
+     change: '没有可见变化，一轮同步少跑 50 遍同样的 8 条 DELETE。',
+     opts: [{key: 'go', kind: 'yes', label: '同意', rec: true},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['`kb/feeds/x_intake.py:441` 每个账号各调一次 `prepare`，一轮 51 遍。'],
+     scope: '几行。',
+     verify: '清扫结果与逐账号跑完全一致。'},
+  ]},
+  {name: '结构性', items: [
+    {id: 'narrative', title: '事故叙事搬出代码，被硬拆的文件并回去',
+     change: '行为不变。代码文件回到两三百行，改一处不用再把整段事故史读进上下文。行数上限不用改，叙事搬走后自然回落。',
+     opts: [{key: 'all', kind: 'yes', label: '同意，逐模块做', rec: true},
+            {key: 'comments-only', kind: 'alt', label: '只搬叙事，不并文件'},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['7.6 万行 Python 里代码 4.26 万行，注释和 docstring 2.56 万行。',
+                '贴着 700 行上限的文件，代码只有 174–315 行。',
+                '48 个文件写着「拆出来只因为 700 行上限」，靠 352 处函数内延迟 import 粘回去。'],
+     scope: '`kb/` 全目录，按模块族分批：管道、订阅、X、YouTube。测试里按私名打桩的位置跟着改。',
+     verify: '纯注释的提交机械验证：去掉注释和 docstring 后 AST 逐文件相等。并文件那一步交验收回归。'},
+    {id: 'docs-slim', title: '决策文档只留硬约束，一次性报告清出仓库',
+     change: '`docs/decisions` 从 2.6 万行降到五六千行，每份开头不再是事故史。验收报告、demo、evidence 这些一次性产物从工作树里拿掉，git 历史里还在。',
+     opts: [{key: 'delete', kind: 'yes', label: '瘦身，一次性产物直接删', rec: true},
+            {key: 'archive', kind: 'alt', label: '瘦身，一次性产物挪到 docs/archive/'},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['2.6 万行里硬约束占 35%。',
+                '「第 N 轮」出现 541 次，而 CLAUDE.md 明令不许写。',
+                '`docs/` 根 15 份报告、`design/` 约一半是验收和修复留痕，没有任何引用。'],
+     scope: '`docs/`、`design/`；代码和测试里约 350 处按名字指回文档的引用跟着改。实测数字里少数是判据本身（阈值为什么取这个值），留下。',
+     verify: '按名引用逐条对得上；每份文档的硬约束条数前后一致。'},
+    {id: 'paths', title: '数据路径改成用的时候再解析',
+     change: '测试不用再逐模块打桩才能隔离数据目录，「同跑才红」那一类红不再可能出现。产品行为不变。',
+     opts: [{key: 'sandbox', kind: 'yes', label: '做到路径入口加统一沙箱为止', rec: true},
+            {key: 'inprocess', kind: 'alt', label: '连夹具服务进程内化一起做'},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['`kb/config.py` 在 import 时把路径冻结，50 个文件各拷一份。',
+                '测试里 217 处路径打桩、51 个自建沙箱。',
+                '夹具服务因此只能做成子进程，为回收孤儿进程又长出约 5,100 行。'],
+     scope: '50 个产品模块的机械改动，测试基类一个。进程内化会再退役 `fixture_life` 一族。',
+     verify: '模块级路径常量清零；验收回归通过。'},
+    {id: 'fetch-rounds', title: '「今天第 N 次抓取」那本账换成一张表',
+     change: '日报按钮旁的提示照旧。7 个模块约 1,500 行换成一张表加一条 `INSERT OR IGNORE`，旧账本导入一次。',
+     opts: [{key: 'go', kind: 'yes', label: '同意', rec: true},
+            {key: 'whole-state', kind: 'alt', label: '连同步运行状态一起换成 SQLite'},
+            {key: 'skip', kind: 'no', label: '不做'}],
+     evidence: ['纯展示账本，唯一读取方是日报接口。',
+                '20 小时内 12 个提交、增量近万行，其中一次把上一个提交刚加的机制又撤掉。'],
+     scope: '`kb/fetch_*.py` 七个文件及其测试。运行状态那一套牵动 84 个测试文件，建议等下次真要动它时再做。',
+     verify: '同一轮重放不多记；提示上的次数和篇数与换之前一致。'},
+  ]},
+  {name: '可选', items: [
+    {id: 'dead-code', title: '无人引用的一次性脚本和死方法',
+     change: '设置面板里「skill 标签」那一行阶段配置会消失，其余没有可见变化。',
+     opts: [{key: 'delete', kind: 'yes', label: '删', rec: true},
+            {key: 'archive', kind: 'alt', label: '挪到 scripts/archive/'},
+            {key: 'skip', kind: 'no', label: '不动'}],
+     evidence: ['`youtube_backlog_20261103.py`、`youtube_backlog_process_20261103.py`、`fix_note_citations.py`、`skill_tag_backfill.py` 无代码引用也无测试。',
+                'collector 里约 370 行旧 Web UI 遗留方法、2 个孤儿脚本。',
+                '这份清单是静态统计出来的，删之前逐个复核调用方。'],
+     scope: '`scripts/`、`collector/src/`、`kb/llm_stages.py` 的一个阶段。',
+     verify: '逐个确认调用方为零；验收回归通过。'},
+    {id: 'windows', title: 'Windows 入口',
+     change: '`kb.ps1` 与 `kb.sh` 逐命令平行维护。Windows 这边没有 CI，提交 9 次。',
+     opts: [{key: 'keep', kind: 'yes', label: '现在不动', rec: true},
+            {key: 'sink', kind: 'alt', label: '把命令下沉到 Python，两个壳都变薄'},
+            {key: 'freeze', kind: 'alt', label: '冻结，新命令不再同步过去'}],
+     evidence: ['Windows 入口 1,950 行，bash 入口 836 行。',
+                'sync、status、grab、graph、test 的参数解析在两种 shell 里各写一遍。'],
+     scope: '下沉的话动 `kb/cli.py`、`kb.sh`、`kb.ps1`。',
+     verify: '每个命令在两边输出一致。'},
+  ]},
+  {name: '怎么排', items: [
+    {id: 'order', title: '同意的这些怎么排',
+     change: '「先做」那组在这个任务里一条一个提交做完。结构性的每条改动面大，各自另开任务。',
+     opts: [{key: 'split', kind: 'yes', label: '按这个排', rec: true},
+            {key: 'one-task', kind: 'alt', label: '全部在这个任务里按顺序做完'}]},
+  ]},
+];
+const ITEMS = GROUPS.flatMap(g => g.items);
+const STORE = 'knowbase-review-decisions-v1';
+const FILE = 'knowbase-decisions.json';
+
+let state = {choices: {}, comments: {}, note: '', savedAt: '', dirty: false};
+try {
+  Object.assign(state, JSON.parse(localStorage.getItem(STORE) || '{}'));
+} catch (e) { /* 存坏了就从空的开始 */ }
+
+function chosen(item) {
+  return item.opts.find(o => o.key === state.choices[item.id]) || null;
+}
+
+// 落盘的那一份。纯函数：给定状态和时刻，结果是确定的。
+function snapshot(st, when) {
+  const items = ITEMS.map((item, i) => {
+    const opt = item.opts.find(o => o.key === st.choices[item.id]) || null;
+    return {no: i + 1, id: item.id, title: item.title,
+            choice: opt ? opt.key : null, choice_label: opt ? opt.label : null,
+            choice_kind: opt ? opt.kind : null, is_recommended: !!(opt && opt.rec),
+            comment: (st.comments[item.id] || '').trim()};
+  });
+  return {version: 1, saved_at: when,
+          undecided: items.filter(x => !x.choice).map(x => x.id),
+          items, note: (st.note || '').trim()};
+}
+
+function el(tag, attrs, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') node.className = v; else node.setAttribute(k, v);
+  }
+  for (const kid of kids) node.append(kid);
+  return node;
+}
+
+// 反引号里的是代码或路径，其余是正文。
+function rich(text) {
+  const frag = document.createDocumentFragment();
+  text.split('`').forEach((part, i) => {
+    if (part) frag.append(i % 2 ? el('code', null, part) : part);
+  });
+  return frag;
+}
+
+function grow(area) {
+  area.style.height = 'auto';
+  area.style.height = area.scrollHeight + 'px';
+}
+
+function touch() {
+  state.dirty = true;
+  persist();
+  paint();
+}
+
+function persist() {
+  try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { /* 隐私模式下不存 */ }
+}
+
+function card(item, no) {
+  const opts = el('div', {class: 'opts', role: 'radiogroup', 'aria-label': item.title});
+  for (const opt of item.opts) {
+    const btn = el('button', {class: 'opt', type: 'button', role: 'radio',
+                              'data-opt': opt.key, 'data-kind': opt.kind}, opt.label);
+    if (opt.rec) btn.append(el('i', {class: 'rec'}, '建议'));
+    btn.addEventListener('click', () => {
+      // 再点一下已选的那颗 = 收回，回到未定
+      if (state.choices[item.id] === opt.key) delete state.choices[item.id];
+      else state.choices[item.id] = opt.key;
+      touch();
+    });
+    opts.append(btn);
+  }
+  const say = el('textarea', {class: 'say', rows: '1', placeholder: '意见', 'aria-label': item.title + ' 的意见'});
+  say.value = state.comments[item.id] || '';
+  say.addEventListener('input', () => {
+    state.comments[item.id] = say.value;
+    grow(say);
+    touch();
+  });
+  const node = el('article', {class: 'card', 'data-id': item.id},
+    el('div', {class: 'hd'}, el('span', {class: 'no'}, String(no).padStart(2, '0')), el('h3', null, item.title)),
+    el('p', {class: 'change'}, rich(item.change)), opts, say);
+  if (item.evidence) {
+    const list = el('ul');
+    item.evidence.forEach(line => list.append(el('li', null, rich(line))));
+    node.append(el('details', null, el('summary', null, '依据'),
+      el('dl', null, el('dt', null, '证据'), el('dd', null, list),
+         el('dt', null, '改动'), el('dd', null, rich(item.scope)),
+         el('dt', null, '验证'), el('dd', null, rich(item.verify)))));
+  }
+  return node;
+}
+
+function paint() {
+  let decided = 0;
+  for (const item of ITEMS) {
+    const opt = chosen(item);
+    if (opt) decided += 1;
+    const node = document.querySelector(`.card[data-id="${item.id}"]`);
+    node.dataset.state = !opt ? 'open' : opt.kind === 'no' ? 'no' : 'yes';
+    node.querySelectorAll('.opt').forEach(btn =>
+      btn.setAttribute('aria-checked', String(!!opt && btn.dataset.opt === opt.key)));
+  }
+  const left = ITEMS.length - decided;
+  document.getElementById('fact').textContent =
+    `${ITEMS.length} 条 · 已定 ${decided}` + (left ? ` · 未定 ${left}` : '');
+  document.getElementById('fill').hidden = !left;
+  const saved = document.getElementById('saved');
+  saved.dataset.dirty = state.dirty ? '1' : '';
+  saved.textContent = state.dirty ? (state.savedAt ? '有改动未保存' : '')
+    : state.savedAt ? `已存到下载文件夹 · ${FILE} · ${state.savedAt.slice(11, 16)}` : '';
+}
+
+function localStamp(d) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function save() {
+  const when = localStamp(new Date());
+  const blob = new Blob([JSON.stringify(snapshot(state, when), null, 1)], {type: 'application/json'});
+  const url = URL.createObjectURL(blob);
+  const link = el('a', {href: url, download: FILE});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  state.savedAt = when;
+  state.dirty = false;
+  persist();
+  paint();
+}
+
+function build() {
+  const list = document.getElementById('list');
+  let no = 0;
+  for (const group of GROUPS) {
+    const sec = el('section', {class: 'grp'},
+      el('div', {class: 'grp-hd'}, el('h2', null, group.name), el('span', {class: 'n'}, String(group.items.length))));
+    for (const item of group.items) sec.append(card(item, ++no));
+    list.append(sec);
+  }
+  const note = document.getElementById('note');
+  note.value = state.note || '';
+  note.addEventListener('input', () => { state.note = note.value; touch(); });
+  document.getElementById('fill').addEventListener('click', () => {
+    for (const item of ITEMS) {
+      if (!chosen(item)) state.choices[item.id] = item.opts.find(o => o.rec).key;
+    }
+    touch();
+  });
+  document.getElementById('save').addEventListener('click', save);
+  paint();
+  document.querySelectorAll('.say').forEach(grow);
+}
+build();
+</script>
+</body>
+</html>
