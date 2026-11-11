@@ -74,8 +74,8 @@ def model_path(settings):
     configured = of(settings)['whisper_model'] or os.environ.get('KB_WHISPER_MODEL', '')
     if configured:
         return Path(configured).expanduser()
-    from kb.config import VIDEOS_ROOT
-    return VIDEOS_ROOT.parent / 'models' / 'whisper-cpp' / 'ggml-base.en.bin'
+    from kb import config
+    return config.videos_root().parent / 'models' / 'whisper-cpp' / 'ggml-base.en.bin'
 
 
 def tools(settings):

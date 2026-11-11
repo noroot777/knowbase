@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from kb import daily, extract, llm, maintenance, pipeline_state, scanner, search, store
+from kb import config, daily, extract, llm, pipeline_state, scanner, search, store
 from kb.chunker import split_chunks
 from kb.collectors.feeds import FeedCollector
 from kb.config import Source
@@ -35,11 +35,7 @@ class FeedCase(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        # 维护锁的 lockfile 在 DATA_DIR 下:不指到 tmp 的话这些用例会去 flock 生产
-        # 那一个,被 kb-web 正在跑的一轮索引(整趟持锁)挂住(见 kb.maintenance)。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(sync, 'VAULT_ROOT', self.root / 'vault'),
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.root / 'vault'),
                   patch.object(translate, '_model', lambda: MODEL)):
             p.start(); self.addCleanup(p.stop)
         self.source = reg.save_subscription('rss', {'name': 'Blog', 'url': 'https://e.org/f.xml'})
@@ -411,13 +407,7 @@ class MixedBatchTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.vault = self.root / 'vault'
-        # 维护锁的 lockfile 在 DATA_DIR 下:这两类都真走 `sync.export`(整段在锁
-        # 里),不指到 tmp 就会去 flock **生产**那一个,被 kb-web 正在跑的一轮索引
-        # (整趟持锁)挂住几分钟(见 kb.maintenance)。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(sync, 'VAULT_ROOT', self.vault),
-                  patch.object(scanner, 'VAULT_ROOT', self.vault),
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.vault),
                   patch.object(translate, '_model', lambda: MODEL),
                   patch.dict(pipeline_state._state, {
                       'stages': deepcopy(pipeline_state._state['stages']),
@@ -494,14 +484,7 @@ class ReexportMetadataTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.vault = self.root / 'vault'
-        # 维护锁的 lockfile 在 DATA_DIR 下:这两类都真走 `sync.export`(整段在锁
-        # 里),不指到 tmp 就会去 flock **生产**那一个,被 kb-web 正在跑的一轮索引
-        # (整趟持锁)挂住几分钟(见 kb.maintenance)。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(sync, 'VAULT_ROOT', self.vault),
-                  patch.object(scanner, 'VAULT_ROOT', self.vault),
-                  patch.object(extract, 'VAULT_ROOT', self.vault),
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.vault),
                   patch.object(translate, '_model', lambda: MODEL)):
             p.start(); self.addCleanup(p.stop)
         self.conn = store.connect(self.root / 'kb.db')
@@ -583,9 +566,9 @@ class ColumnBackfillTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.db = Path(temp.name) / 'feeds.db'
-        p = patch.object(reg, 'DB_PATH', self.db)
-        p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=Path(temp.name))
+        box.start(); self.addCleanup(box.stop)
+        self.db = reg.db_path()
         old = sqlite3.connect(self.db)              # 一个还没有译文列的老库
         old.executescript(reg.SCHEMA)
         old.commit(); old.close()

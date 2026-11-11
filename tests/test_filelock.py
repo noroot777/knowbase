@@ -264,8 +264,8 @@ class CrossProcessTest(unittest.TestCase):
 
 def maintenance_data_dir() -> Path:
     """被测进程和探针进程必须锁**同一个** lockfile,否则两边各锁一把、永远不冲突。"""
-    from kb.maintenance import DATA_DIR
-    return DATA_DIR
+    from kb import config
+    return config.data_dir()
 
 
 # 直接问 filelock 本身:在一个指定的文件上,现在拿得到独占锁吗。

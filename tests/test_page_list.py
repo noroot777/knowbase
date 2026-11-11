@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from kb import config, maintenance
+from kb import config
 from kb.collectors import FetchScope
 from kb.feeds import fetching, fulltext, page_list, registry as reg, sync, translate
 from kb.feeds.fetching import FeedError
@@ -231,12 +231,12 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(feed_types()['web'].adapter, 'page')
         self.assertIn('page', fetching.ADAPTERS)
         self.assertIn('web', reg.KINDS)
-        self.assertIn('web', [s.name for s in config.SOURCES])
+        self.assertIn('web', [s.name for s in config.sources()])
         self.assertEqual(config.SOURCE_GROUPS['web'], ['web'])
         self.assertEqual(config.SOURCE_ALIASES['网页专栏'], 'web')
         # vault 目录和别的来源并列,不嵌在 rss 下面。
-        root = next(s.root for s in config.SOURCES if s.name == 'web')
-        self.assertEqual(root, config.VAULT_ROOT / 'source' / 'web')
+        root = next(s.root for s in config.sources() if s.name == 'web')
+        self.assertEqual(root, config.vault_root() / 'source' / 'web')
 
     def test_the_seeded_subscription_carries_fulltext(self):
         # 列表页只给得出一份壳,所以这条 defaults **必须**开着补抓 —— 不开的话
@@ -283,12 +283,7 @@ class EndToEndTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        # 维护锁的 lockfile 和 kb.db 都要指到 tmp,否则这些用例会 flock 生产
-        # 那一个、写生产索引库(见 kb.maintenance 与 test_feed_fulltext)。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(config, 'DB_PATH', self.root / 'kb.db'),
-                  patch.object(sync, 'VAULT_ROOT', self.root / 'vault'),
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.root / 'vault'),
                   patch.object(translate, 'available', lambda: False)):
             p.start(); self.addCleanup(p.stop)
         # 用 defaults 播种的那一条,不另建:自己建会和它撞 URL(说明 defaults

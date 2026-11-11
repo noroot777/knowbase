@@ -42,12 +42,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from kb import extract, maintenance, scanner, store            # noqa: E402
+from kb import config, extract, maintenance, scanner, store    # noqa: E402
 import promo_backfill                                          # noqa: E402
 
-_REAL_CONNECT = store.connect          # cmd_run 的 finally 会 close 它拿到的
-                                       # 那条连接,所以每次交给它一条新的,
-                                       # 夹具自己那条留着 seed 和断言用
 ACCOUNT = "搬运号"
 PATH = "source/dr-gzh/ad.md"
 PATH2 = "source/dr-gzh/ad-copy.md"       # 同稿副本:同账号 + 同标题 + 同长度桶
@@ -70,7 +67,11 @@ def _md(body: str, flagged: bool, path: str = PATH) -> str:
 
 
 class _Fixture(unittest.TestCase):
-    """一篇已经判过、也已经索引过的文档:库里有行、chunks 有正文、vault 有 md。"""
+    """一篇已经判过、也已经索引过的文档:库里有行、chunks 有正文、vault 有 md。
+
+    数据目录和 vault 由 `setUp` 里那一个 `config.sandbox` 管到用例收尾 ——
+    `cmd_run`、工作线程、索引线程各自开的连接和取的维护锁都落在这个临时目录里。
+    """
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="kb-promo-recheck-")
@@ -80,10 +81,10 @@ class _Fixture(unittest.TestCase):
         self.vault = root / "vault"
         (self.vault / "source" / "dr-gzh").mkdir(parents=True)
         self.md = self.vault / PATH
-        self.conn = _REAL_CONNECT(self.db)
-        self._enter = mock.patch.object(extract, "VAULT_ROOT", self.vault)
-        self._enter.start()
-        self.addCleanup(self._enter.stop)
+        box = config.sandbox(data_dir=root, vault_root=self.vault)
+        box.start()
+        self.addCleanup(box.stop)
+        self.conn = store.connect(self.db)
         self.addCleanup(self._tmp.cleanup)
         self.addCleanup(self.conn.close)
 
@@ -281,11 +282,7 @@ class RecheckEndStateTest(_Fixture):
     def _run(self, reply, judge) -> int:
         args = SimpleNamespace(account=[ACCOUNT], recheck=True,
                                dry_run=False, limit=0)
-        with mock.patch.object(store, "connect",
-                               lambda *a, **k: _REAL_CONNECT(self.db)), \
-             mock.patch.object(maintenance, "DATA_DIR",
-                               Path(self._tmp.name)), \
-             mock.patch("kb.llm_stages.stage_model", return_value="stub"):
+        with mock.patch("kb.llm_stages.stage_model", return_value="stub"):
             if judge is not None:
                 with mock.patch.object(promo_backfill, "judge_promo",
                                        side_effect=judge):
@@ -341,7 +338,7 @@ class RecheckEndStateTest(_Fixture):
             text = _md(NEW_BODY, flagged=False, path=PATH)
             # 这段跑在 worker 线程里:SQLite 连接不许跨线程,所以在这儿开、
             # 也在这儿关,不挂 addCleanup(那是主线程执行的)
-            other = _REAL_CONNECT(self.db)
+            other = store.connect(self.db)
             try:
                 with maintenance.maintenance_lock():
                     other.execute("BEGIN IMMEDIATE")
@@ -385,9 +382,6 @@ class BroadcastCountTest(_Fixture):
         args = SimpleNamespace(account=[ACCOUNT], recheck=True,
                                dry_run=False, limit=0)
         with contextlib.redirect_stdout(out), \
-             mock.patch.object(store, "connect",
-                               lambda *a, **k: _REAL_CONNECT(self.db)), \
-             mock.patch.object(maintenance, "DATA_DIR", Path(self._tmp.name)), \
              mock.patch("kb.llm_stages.stage_model", return_value="stub"), \
              mock.patch.object(promo_backfill, "judge_promo",
                                side_effect=judge):
@@ -419,7 +413,7 @@ class BroadcastCountTest(_Fixture):
             from kb.scanner import file_hash
             text = _md(NEW_BODY, flagged=False, path=PATH2)
             (self.vault / PATH2).write_text(text, encoding="utf-8")
-            other = _REAL_CONNECT(self.db)
+            other = store.connect(self.db)
             try:
                 with maintenance.maintenance_lock():
                     other.execute("BEGIN IMMEDIATE")
@@ -434,9 +428,6 @@ class BroadcastCountTest(_Fixture):
         args = SimpleNamespace(account=[ACCOUNT], recheck=True,
                                dry_run=False, limit=0)
         with contextlib.redirect_stdout(out), \
-             mock.patch.object(store, "connect",
-                               lambda *a, **k: _REAL_CONNECT(self.db)), \
-             mock.patch.object(maintenance, "DATA_DIR", Path(self._tmp.name)), \
              mock.patch("kb.llm_stages.stage_model", return_value="stub"), \
              mock.patch.object(promo_backfill, "judge_promo",
                                side_effect=judge_then_swap_the_sibling):
@@ -547,9 +538,7 @@ class AtomicDeliveryTest(_Fixture):
                 seen["index_got_in"] = holding.wait(2)
                 return written
 
-            # **索引线程要全程待在打桩范围里**(见 `_recheck_env` 的 docstring):
-            # 它此刻还在等锁,`store.connect` 的替身一旦提前恢复,它醒来后会连到
-            # 真实的 `$KB_DATA_DIR/kb.db`。
+            # 索引线程此刻还在等锁:在这一段里等它跑完,末态要在它之后断。
             with self._recheck_env() as out, \
                  mock.patch.object(maintenance, "maintenance_lock", watched), \
                  mock.patch.dict(promo_backfill.commit_promo.__globals__,
@@ -601,21 +590,11 @@ class AtomicDeliveryTest(_Fixture):
     def _recheck_env(self):
         """重判这一轮要用到的全部打桩,**口径只有这一份**。
 
-        `maintenance.DATA_DIR` 也要指到 tmp —— 不指的话这一轮取的是真实数据
-        目录下那把维护锁,和别的测试抢。
-
-        **范围必须覆盖到索引线程跑完**:`store.connect` 的替身提前恢复的话,
-        还在等锁的那条索引线程醒来后会连到真实的 `$KB_DATA_DIR/kb.db`,把夹具
-        这篇文档写进共享库里 —— 之后任何一条「库里此刻有没有积压」的用例
-        (`test_retry_scope` 那两条)就被我们带红了,而且**只在同跑时红、单跑
-        这个文件永远是绿的**,查起来极费劲。实测过:基线上同一组合 192 条全绿,
-        带着泄漏的替身跑 196 条红 2 条。
+        路径不在这里:库和维护锁落在哪由 `setUp` 的 `config.sandbox` 定,它到
+        用例收尾才换回,晚醒的索引线程看到的也还是这个临时目录。
         """
         out = _io.StringIO()
         with contextlib.redirect_stdout(out), \
-             mock.patch.object(store, "connect",
-                               lambda *a, **k: _REAL_CONNECT(self.db)), \
-             mock.patch.object(maintenance, "DATA_DIR", Path(self._tmp.name)), \
              mock.patch("kb.llm_stages.stage_model", return_value="stub"), \
              mock.patch("kb.llm.chat", return_value=json.dumps(
                  {"level": "none", "reason": "核对过,是正常资讯"},

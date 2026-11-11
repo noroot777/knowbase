@@ -3,13 +3,12 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import daily, daily_page
+from kb import config, daily_page
 from kb.daily_materials import material_view
 from kb.scanner import parse_frontmatter
 from kb.web import daily_api
@@ -89,7 +88,7 @@ class MaterialSnapshotTests(unittest.TestCase):
                 (reports / f'{date}.md').write_text(text, encoding='utf-8')
             app = FastAPI()
             app.include_router(daily_api.router)
-            with patch.object(daily, 'VAULT_ROOT', root), TestClient(app) as client:
+            with config.sandbox(vault_root=root), TestClient(app) as client:
                 for date, text in originals.items():
                     with self.subTest(date=date):
                         response = client.get('/api/daily/reports/' + date)

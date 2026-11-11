@@ -23,7 +23,8 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from kb import store
-from kb.config import PRIMARY_SOURCE_NAMES, VAULT_ROOT
+from kb import config
+from kb.config import PRIMARY_SOURCE_NAMES
 from kb.scanner import parse_frontmatter, read_md_text
 
 # 页面上那个 href 不是库里存的那一份,是 marked 写出来的:它的 `cleanUrl` 做的是
@@ -63,7 +64,7 @@ def _translated(path: str) -> dict | None:
     可能是空的 —— 空就不显示,不编一个出来。
     """
     try:
-        meta, _ = parse_frontmatter(read_md_text(VAULT_ROOT / path))
+        meta, _ = parse_frontmatter(read_md_text(config.vault_root() / path))
     except OSError:
         return None                   # 文件不在了 / 网盘没挂上:这一条就当没有
     if not str(meta.get('translated_from') or '').strip():

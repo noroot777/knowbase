@@ -1,7 +1,6 @@
 """收藏列表、行动卡和分诊共享文档/快照元数据口径。"""
 
 import json
-from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -12,9 +11,6 @@ from tests.fav_snippet_fixture import ApiFixture, DOC
 class FavoriteBrainMetadataTests(ApiFixture):
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.object(favbrain, "VAULT_ROOT", self.vault))
-        self.enterContext(mock.patch.object(
-            favbrain, "_TRIAGE_PATH", Path(self.temp.name) / "triage.json"))
         self.enterContext(mock.patch.object(favbrain, "_state", {"running": False, "error": ""}))
         self.enterContext(mock.patch.object(favbrain.llm, "get_fav_model", return_value="stub"))
         self.chat = self.enterContext(mock.patch.object(favbrain.llm, "chat"))

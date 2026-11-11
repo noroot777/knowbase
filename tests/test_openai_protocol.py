@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
@@ -14,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openai import OpenAI
 
-from kb import llm
+from kb import config, llm
 from kb.web import settings_api
 
 
@@ -45,13 +44,10 @@ class OpenaiProtocolTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.secrets = Path(temporary.name) / "secrets.json"
-        path_patch = mock.patch.object(llm, "_SECRETS_PATH", self.secrets)
-        path_patch.start()
-        self.addCleanup(path_patch.stop)
-        data_patch = mock.patch.object(llm, "DATA_DIR", self.secrets.parent)
-        data_patch.start()
-        self.addCleanup(data_patch.stop)
+        box = config.sandbox(data_dir=temporary.name)
+        box.start()
+        self.addCleanup(box.stop)
+        self.secrets = llm._secrets_path()
         environment = {name: value for name, value in os.environ.items()
                        if name not in (*llm._ENV_KEY.values(), *llm._ENV_URL.values())}
         env_patch = mock.patch.dict(os.environ, environment, clear=True)

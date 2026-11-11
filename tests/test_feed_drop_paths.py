@@ -30,14 +30,13 @@ class FeedPathIdentityTests(unittest.TestCase):
 class FeedDropPathTests(FullTextCase):
     def setUp(self):
         super().setUp()
-        for replacement in (patch.object(config, 'VAULT_ROOT', self.root / 'vault'),
-                            patch.dict(pipeline_state._state, {'stop_requested': False})):
-            replacement.start()
-            self.addCleanup(replacement.stop)
+        replacement = patch.dict(pipeline_state._state, {'stop_requested': False})
+        replacement.start()
+        self.addCleanup(replacement.stop)
         self.collector = FeedCollector('rss')
 
     def index(self, relative, url='https://e.org/post'):
-        conn = store.connect(config.DB_PATH)
+        conn = store.connect()
         try:
             conn.execute('INSERT INTO documents(path,source,title,url) VALUES(?,?,?,?)',
                          (relative, 'rss', '原文', url))
@@ -49,8 +48,8 @@ class FeedDropPathTests(FullTextCase):
     def assert_cleaned(self, ref, relatives):
         self.collector.drop_item(ref)
         for relative in relatives:
-            self.assertFalse((config.VAULT_ROOT / relative).exists())
-        conn = store.connect(config.DB_PATH)
+            self.assertFalse((config.vault_root() / relative).exists())
+        conn = store.connect()
         try:
             self.assertEqual(0, conn.execute('SELECT count(*) FROM documents').fetchone()[0])
         finally:
@@ -89,7 +88,7 @@ class FeedDropPathTests(FullTextCase):
                      patch.object(reg, 'db', side_effect=acknowledge), \
                      patch.object(sync, '_stage') as stage:
                     sync.export('rss')
-                self.assertTrue((config.VAULT_ROOT / relative).is_file())
+                self.assertTrue((config.vault_root() / relative).is_file())
                 self.assertEqual('', self.row(key)['path'])
                 if mode == 'database_error':
                     self.assertEqual(ref, stage.call_args.kwargs['failures'][0]['drop'])
@@ -103,7 +102,7 @@ class FeedDropPathTests(FullTextCase):
         sync.export('rss')
         canonical = str(export_path('rss', key))
         legacy = 'source/rss/legacy.md'
-        (config.VAULT_ROOT / legacy).write_text('旧位置', encoding='utf-8')
+        (config.vault_root() / legacy).write_text('旧位置', encoding='utf-8')
         with reg.db() as conn:
             conn.execute('UPDATE feed_items SET path=? WHERE key=?', (legacy, key))
         ref = exclusion.failure(self.row(key), '失败', 'rss')['drop']
@@ -115,7 +114,7 @@ class FeedDropPathTests(FullTextCase):
         link = 'https://e.org/missing'
         key = exclusion.item_key('rss', link)
         relative = str(export_path('rss', key))
-        path = config.VAULT_ROOT / relative
+        path = config.vault_root() / relative
         path.parent.mkdir(parents=True)
         path.write_text('已落盘但暂存行丢失', encoding='utf-8')
         document = self.index(relative, link)

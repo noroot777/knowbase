@@ -49,7 +49,7 @@ import threading
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from kb.config import DATA_DIR
+from kb import config
 from kb.feeds.x_cdp import has_login_footprint, has_x_session
 from kb.source_types import feed_types
 
@@ -91,8 +91,13 @@ _RETIRED: dict[str, str] = {'bridge': BROWSER}
 
 # 浏览器 profile 和 feedgrab 的工作目录都放在 data/ 下:它们装着登录态,
 # 跟着数据目录走(KB_DATA_DIR 指到别处时一起搬),不进版本库。
-BROWSER_PROFILE = DATA_DIR / 'x-browser-profile'
-FEEDGRAB_HOME = DATA_DIR / 'x-feedgrab'
+def browser_profile():
+    return config.data_dir() / 'x-browser-profile'
+
+
+def feedgrab_home():
+    return config.data_dir() / 'x-feedgrab'
+
 
 # 这一轮预取的结果。collect 在起线程池**之前**填好,之后只读 —— 所以读侧
 # 不用加锁;写侧仍然上锁,因为日报那条路可能和面板上的手动同步前后脚进来。
@@ -121,7 +126,7 @@ def unsaved_default() -> tuple[str, bool]:
     变档;cookie 库读不了(None)就**不固化**,这一次照旧按 `browser` 读(升级前的口径),下一次再判。
     存过的值一律照存着的读,不经这里。
     """
-    session = has_x_session(BROWSER_PROFILE)
+    session = has_x_session(browser_profile())
     if session is None:
         return BROWSER, False
     return (BROWSER if session else DEFAULT), True
@@ -326,15 +331,15 @@ def prefetch(sources: list[dict], settings: dict, *, since: str = '',
     elif channel in (BROWSER, ATTACH):
         from kb.feeds import x_browser
         result = x_browser.harvest(
-            jobs, profile=str(BROWSER_PROFILE), budget=budget,
+            jobs, profile=str(browser_profile()), budget=budget,
             chrome_path=settings.get('x_chrome_path', ''), on_progress=on_progress,
             should_stop=should_stop, attach=channel == ATTACH)
     else:
         from kb.feeds import x_feedgrab
         result = x_feedgrab.harvest(
             jobs, binary=settings.get('x_feedgrab_bin', ''),
-            data_dir=str(FEEDGRAB_HOME / 'sessions'),
-            workdir=str(FEEDGRAB_HOME / 'work'), budget=budget,
+            data_dir=str(feedgrab_home() / 'sessions'),
+            workdir=str(feedgrab_home() / 'work'), budget=budget,
             on_progress=on_progress, should_stop=should_stop)
     if since:
         # **区间补抓不推进日常增量水位**:它读的下界是用户点的那个日期,跟"上次
@@ -433,7 +438,7 @@ def readiness(settings: dict) -> tuple[bool, str, str]:
             x_feedgrab.find_binary(settings.get('x_feedgrab_bin', ''))
         except Exception as e:                       # noqa: BLE001 - 成品文案
             return False, str(e), ''
-        sessions = FEEDGRAB_HOME / 'sessions'
+        sessions = feedgrab_home() / 'sessions'
         if not any(sessions.glob('*twitter*')) and not any(sessions.glob('*x*')):
             # **这一档的第三项必须带上那条命令。** 它看着和
             # `login_command` 重复(面板上那个可复制的 <code> 块给的是同一条),
@@ -469,7 +474,7 @@ def readiness(settings: dict) -> tuple[bool, str, str]:
     # 一句正确但没用的话,而真正该知道的「它正挡着每一轮同步」一个字没说
     # (2026-10-19 那场事故里,面板从头到尾没提过这件事)。
     from kb.feeds.x_login_window import login_window_left, login_window_stuck
-    if left := login_window_left(str(BROWSER_PROFILE)):
+    if left := login_window_left(str(browser_profile())):
         return (False, 'X 登录窗口开着,它占着抓取要用的浏览器',
                 f'在那个窗口里登录完就关掉它；忘了关也不要紧,'
                 f'{int(left // 60) + 1} 分钟后它会自动关闭')
@@ -477,11 +482,11 @@ def readiness(settings: dict) -> tuple[bool, str, str]:
     # 对得上才敢走(见 `login_window_stuck`)—— 不说的话这里会一路走到下面
     # 「Cookies 在 ⇒ 就绪」,而每一轮同步照旧全红、面板上一个字都没有。那就是这块
     # 代码要防的那场事故换了个入口。承诺也跟着收回:它不会自动关。
-    if login_window_stuck(str(BROWSER_PROFILE)):
+    if login_window_stuck(str(browser_profile())):
         return (False, 'X 登录窗口还开着,它占着抓取要用的浏览器',
                 '认不出它是不是我们开的那一个（服务重启过，或者系统问不出进程身份），'
                 '所以不会自动关闭 —— 请手动把那个窗口关掉')
-    if not has_login_footprint(BROWSER_PROFILE):
+    if not has_login_footprint(browser_profile()):
         return False, '浏览器通道还没有登录过 X', ''
     return True, '', ''
 
@@ -502,7 +507,7 @@ def login_command(settings: dict) -> str:
     if channel_of(settings) != FEEDGRAB:
         return ''
     from kb.feeds import x_feedgrab
-    return x_feedgrab.login_command(str(FEEDGRAB_HOME / 'sessions'),
+    return x_feedgrab.login_command(str(feedgrab_home() / 'sessions'),
                                     settings.get('x_feedgrab_bin', ''))
 
 
@@ -522,7 +527,7 @@ def check(settings: dict) -> tuple[bool, str]:
     if channel == FEEDGRAB:
         from kb.feeds import x_feedgrab
         return x_feedgrab.doctor(settings.get('x_feedgrab_bin', ''),
-                                 str(FEEDGRAB_HOME / 'sessions'))
+                                 str(feedgrab_home() / 'sessions'))
     from kb.feeds import x_browser
-    return x_browser.probe(str(BROWSER_PROFILE), settings.get('x_chrome_path', ''),
+    return x_browser.probe(str(browser_profile()), settings.get('x_chrome_path', ''),
                            attach=channel == ATTACH)

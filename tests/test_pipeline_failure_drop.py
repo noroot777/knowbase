@@ -9,8 +9,8 @@
   不变量在 `docs/decisions/pipeline-history.md` 里,撕开它的代价是恢复时两份各记
   着不同的东西。
 
-摆盘沿用 `tests/pipeline_case.HistoryCase`(账本文件从 `_STATE_FILE` 派生,所以
-那一处 patch 同时隔离了这一份)。
+摆盘沿用 `tests/pipeline_case.HistoryCase`(账本文件就在状态文件旁边、同在数据目录
+里,所以那一个 `config.sandbox` 同时隔离了这一份)。
 """
 import json
 import shutil
@@ -342,11 +342,7 @@ class DropLedgerTests(HistoryCase):
             other.close()
 
     def test_the_lock_file_travels_with_the_ledger(self):
-        """锁文件从账本那个路径派生 —— 测试隔离落盘时它自动跟着搬走。
-
-        另立一个模块变量的话,每个走到这里的测试都得记着再 patch 一次,而漏掉的
-        那个会去锁**生产**数据目录里的文件,漏没漏在测试输出上一个字都看不见。
-        """
+        """锁文件从账本那个路径派生 —— 数据目录换到哪儿,它跟着账本落到哪儿。"""
         self.assertEqual(pf._file().parent, pf._lock_file().parent)
         self.assertNotEqual(pf._file(), pf._lock_file())
 

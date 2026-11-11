@@ -5,6 +5,7 @@ import unittest
 from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
+from kb import config
 from kb.collectors import FetchScope
 from kb.feeds import grab_store, registry as reg, sync, translate, x_browser, x_channels, x_post
 from kb.feeds.x_cdp import CdpTransportError
@@ -408,5 +409,5 @@ class StoredPostTests(ChannelBase):
         self.assertFalse(grab_store.replace(row, dict(complete[0], body='late stale body')))
         self.assertFalse(translate._save(row['key'], '旧标题', '旧译文', (row['title'], row['body'])))
         sync.export('social')
-        text = (sync.VAULT_ROOT / row['path']).read_text()
+        text = (config.vault_root() / row['path']).read_text()
         self.assertEqual(1, text.count('4. Ask before changing anything.'))

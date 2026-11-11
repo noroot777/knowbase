@@ -2,7 +2,7 @@
 """全局配置:vault 路径、数据库位置、来源定义。
 
 设计原则:所有"哪里有内容"的知识集中在这一个文件;
-新增一种来源(博客/RSS/播客)只需在 SOURCES 加一项。
+新增一种来源(博客/RSS/播客)只需在 `builtin_sources` 加一项。
 """
 
 from __future__ import annotations
@@ -17,13 +17,71 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from kb.source_types import feed_types
 
-# obs vault 根
-VAULT_ROOT = Path(os.environ.get("KB_VAULT_ROOT") or Path.home() / "obs" / "new-start").expanduser()
+# ── 路径 ──────────────────────────────────────────────────────────────────────
+# 路径一律在**用的时候**问下面这几个函数(环境变量 `KB_VAULT_ROOT` / `KB_DATA_DIR` /
+# `KB_VIDEOS_ROOT`,没设用缺省值)。**不许在模块级把结果存成常量,也不许拿它当参数缺省值**
+# —— 每个模块各冻一份的话,测试要逐模块打桩才隔离得开,漏打一处就是往共用的那个库里写,
+# 而那种红只在同跑时出现。测试换路径只走 `sandbox`。
+_sandbox: dict = {}
 
-# 项目数据目录(索引数据库等,不进 git)
-DATA_DIR = Path(os.environ.get("KB_DATA_DIR") or Path(__file__).resolve().parent.parent / "data").expanduser()
-DB_PATH = DATA_DIR / "kb.db"
-VIDEOS_ROOT = Path(os.environ.get("KB_VIDEOS_ROOT") or Path.home() / "code/daily-report/videos").expanduser()
+
+def _path(name: str, env: str, default) -> Path:
+    if name in _sandbox:
+        return _sandbox[name]
+    return Path(os.environ.get(env) or default()).expanduser()
+
+
+def vault_root() -> Path:
+    """obs vault 根。"""
+    return _path("vault_root", "KB_VAULT_ROOT", lambda: Path.home() / "obs" / "new-start")
+
+
+def data_dir() -> Path:
+    """项目数据目录(索引数据库等,不进 git)。"""
+    return _path("data_dir", "KB_DATA_DIR",
+                 lambda: Path(__file__).resolve().parent.parent / "data")
+
+
+def db_path() -> Path:
+    return data_dir() / "kb.db"
+
+
+def videos_root() -> Path:
+    return _path("videos_root", "KB_VIDEOS_ROOT",
+                 lambda: Path.home() / "code/daily-report/videos")
+
+
+class sandbox:
+    """把路径(和来源清单)换到别处,退出时原样换回 —— **测试隔离数据的唯一入口**。
+
+    `with sandbox(data_dir=tmp, vault_root=tmp / "vault"):`,或者照 `unittest.mock` 的
+    patcher 那样 `start()` / `stop()`(`addCleanup(box.stop)`)。没给的那几样不动;可以嵌套。
+    """
+
+    def __init__(self, *, data_dir=None, vault_root=None, videos_root=None, sources=None):
+        self._set = {name: Path(value) for name, value in (
+            ("data_dir", data_dir), ("vault_root", vault_root), ("videos_root", videos_root))
+            if value is not None}
+        if sources is not None:
+            self._set["sources"] = sources
+        self._before: dict | None = None
+
+    def start(self) -> "sandbox":
+        self._before = dict(_sandbox)
+        _sandbox.update(self._set)
+        return self
+
+    def stop(self) -> None:
+        if self._before is not None:
+            _sandbox.clear()
+            _sandbox.update(self._before)
+            self._before = None
+
+    __enter__ = start
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
 
 # 本地 embedding 模型(bge-m3:中英混合效果好,1024 维 dense)
 EMBEDDING_MODEL = "BAAI/bge-m3"
@@ -75,57 +133,67 @@ class Source:
     enabled: bool = True
 
 
-SOURCES: list[Source] = [
-    *(Source(name=kind, root=VAULT_ROOT / "source" / kind) for kind in feed_types()),
-    Source(
-        # claude-dr 生成的 AI 日报(英文博客/X/HN/AI 资讯,每天一篇)。
-        # 内容是总结形态,但这些信息在本地只有此形态且与其它来源不重叠,按原始来源对待;
-        # deep-dives 是单 URL 深挖(质量参差)、_preview 是 prompt 调试预览稿,都不入库
-        #
-        # **已停用(2026-10-15)**:这个上游项目被 kb 自己的日报取代了,它最近产出的
-        # 一多半是空壳(实测 10-02~10-08 七篇正文都是「今日暂无收录条目」,10-07 那篇
-        # 正文里直接写着「本段 LLM 调用失败」),继续扫只是每天往日报队列里塞一个空壳。
-        # 停的只是"收新的";库里那 108 篇照旧在搜索/图鉴里,显式按来源(`日报`/`dr`)
-        # 也照旧查得到 —— 组名和别名一个都没动。
-        name="dr",
-        root=VAULT_ROOT / "source" / "dr",
-        skip_dirs=frozenset({"deep-dives", "_preview"}),
-        enabled=False,
-    ),
-    Source(
-        name="dr-gzh",
-        root=VAULT_ROOT / "source" / "dr-gzh",
-    ),
-    Source(
-        name="dr-youtube-dig",
-        root=VAULT_ROOT / "source" / "dr-youtube-dig",
-        pre_tagged=True,
-        skip_dirs=frozenset({"_graph"}),  # 聚合页不是文档本体
-    ),
-    Source(
-        # daily-report 视频原字幕的项目条目转写
-        # (scripts/video_projects_export.py 产物,一个项目一个 md,自带标签)
-        name="dr-video-projects",
-        root=VAULT_ROOT / "source" / "dr-video-projects",
-        pre_tagged=True,
-        derived=True,
-    ),
-    Source(
-        # 公众号文章的工具/项目条目化
-        # (scripts/gzh_projects_export.py 产物,一个工具一个 md,自带标签)
-        name="dr-gzh-projects",
-        root=VAULT_ROOT / "source" / "dr-gzh-projects",
-        pre_tagged=True,
-        derived=True,
-    ),
-    Source(
-        name="gzh",  # 实时 saver 的树(gzh_saver.py 产物,无 tags)
-        root=VAULT_ROOT / "source" / "gzh",
-    ),
-]
+def builtin_sources(tree: Path) -> list[Source]:
+    """内置那几棵树,根挂在 `tree`(vault 下的 `source/`)底下。"""
+    return [
+        *(Source(name=kind, root=tree / kind) for kind in feed_types()),
+        Source(
+            # claude-dr 生成的 AI 日报(英文博客/X/HN/AI 资讯,每天一篇)。
+            # 内容是总结形态,但这些信息在本地只有此形态且与其它来源不重叠,按原始来源对待;
+            # deep-dives 是单 URL 深挖(质量参差)、_preview 是 prompt 调试预览稿,都不入库
+            #
+            # **已停用(2026-10-15)**:这个上游项目被 kb 自己的日报取代了,它最近产出的
+            # 一多半是空壳(实测 10-02~10-08 七篇正文都是「今日暂无收录条目」,10-07 那篇
+            # 正文里直接写着「本段 LLM 调用失败」),继续扫只是每天往日报队列里塞一个空壳。
+            # 停的只是"收新的";库里那 108 篇照旧在搜索/图鉴里,显式按来源(`日报`/`dr`)
+            # 也照旧查得到 —— 组名和别名一个都没动。
+            name="dr",
+            root=tree / "dr",
+            skip_dirs=frozenset({"deep-dives", "_preview"}),
+            enabled=False,
+        ),
+        Source(
+            name="dr-gzh",
+            root=tree / "dr-gzh",
+        ),
+        Source(
+            name="dr-youtube-dig",
+            root=tree / "dr-youtube-dig",
+            pre_tagged=True,
+            skip_dirs=frozenset({"_graph"}),  # 聚合页不是文档本体
+        ),
+        Source(
+            # daily-report 视频原字幕的项目条目转写
+            # (scripts/video_projects_export.py 产物,一个项目一个 md,自带标签)
+            name="dr-video-projects",
+            root=tree / "dr-video-projects",
+            pre_tagged=True,
+            derived=True,
+        ),
+        Source(
+            # 公众号文章的工具/项目条目化
+            # (scripts/gzh_projects_export.py 产物,一个工具一个 md,自带标签)
+            name="dr-gzh-projects",
+            root=tree / "dr-gzh-projects",
+            pre_tagged=True,
+            derived=True,
+        ),
+        Source(
+            name="gzh",  # 实时 saver 的树(gzh_saver.py 产物,无 tags)
+            root=tree / "gzh",
+        ),
+    ]
+
+
+def sources() -> list[Source]:
+    """全部来源,根按**此刻**的 vault 根算。"""
+    if "sources" in _sandbox:
+        return _sandbox["sources"]
+    return builtin_sources(vault_root() / "source")
+
 
 # 原始来源名(非衍生),文章级枚举未指定 source 时的默认扫描范围
-PRIMARY_SOURCE_NAMES: list[str] = [s.name for s in SOURCES if not s.derived]
+PRIMARY_SOURCE_NAMES: list[str] = [s.name for s in builtin_sources(Path()) if not s.derived]
 
 # ── 来源组 ────────────────────────────────────────────────────────────────────
 # 同一内容域的原始来源 + 条目化衍生树打包成组:查"视频里的工具"必须同时覆盖

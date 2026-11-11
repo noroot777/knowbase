@@ -93,7 +93,7 @@ class ReviewContractsTests(ChannelBase):
     def test_notices_survive_collect_without_partial_summary_or_frozen_watermarks(self):
         source = self.sub()
         self.settings(x_channels.BROWSER)
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True)
         cookies.write_bytes(b'fixture')
         x_channels.save_watermark(source['id'], x_channels.BROWSER, OLD)

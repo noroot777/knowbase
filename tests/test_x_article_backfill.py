@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from kb import config
 from kb.feeds import registry as reg, sync, translate
 from kb.feeds.fetching import FeedError
 from scripts import x_article_backfill as bf
@@ -49,7 +50,7 @@ class BackfillBase(FeedgrabRound):
     def md(self, source_id):
         with reg.db() as conn:
             path = conn.execute('SELECT path FROM feed_items').fetchone()['path']
-        full = sync.VAULT_ROOT / path
+        full = config.vault_root() / path
         return full.read_text(encoding='utf-8') if full.exists() else ''
 
     def run_cmd(self, *argv, script=()):

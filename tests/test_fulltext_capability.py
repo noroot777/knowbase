@@ -22,7 +22,7 @@ from unittest.mock import Mock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import browser_capture
+from kb import browser_capture, config
 from kb.feeds import fulltext, markdown_source, registry as reg, translate
 from kb.source_types import SOURCE_TYPES, SourceType, catalog, feed_types
 from kb.web import intake_api
@@ -222,7 +222,7 @@ class FulltextCapabilityTests(CapabilityCase):
     def test_default_seed_cannot_enable_a_source_without_the_capability(self):
         disabled_rss = replace(SOURCE_TYPES['rss'], body_from_link=False)
         with patch.dict(SOURCE_TYPES, {'rss': disabled_rss}), \
-                patch.object(reg, 'DB_PATH', self.root / 'closed-defaults.db'):
+                config.sandbox(data_dir=self.root / 'closed-defaults'):
             with reg.db() as conn:
                 seeded = conn.execute(
                     "SELECT fulltext FROM subscriptions WHERE name='HN Buzzing'",

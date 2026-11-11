@@ -15,7 +15,7 @@ import re
 from mcp.server.fastmcp import FastMCP
 
 from kb import store
-from kb.config import VAULT_ROOT
+from kb import config
 from kb.search import Filters, search
 
 mcp = FastMCP("knowbase")
@@ -125,7 +125,7 @@ def kb_read(path: str) -> str:
     Args:
         path: kb_search 返回的 path 字段(相对 vault 根的路径)
     """
-    root = VAULT_ROOT.resolve()
+    root = config.vault_root().resolve()
     full = (root / path).resolve()
     # 防目录穿越:必须落在 vault 内。按路径层级比,不能比字符串前缀 ——
     # 前缀判定会把同前缀的兄弟目录(new-start-private)当成 vault 内部。

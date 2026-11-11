@@ -262,7 +262,7 @@ def _backups(explicit: str | None) -> list[Path]:
         if path.is_dir():
             path = path / 'feeds.db'
         return [path] if path.exists() else []
-    root = reg.DB_PATH.parent / 'backups'
+    root = reg.db_path().parent / 'backups'
     found = sorted({*root.glob('*/feeds.db'), *root.glob('*.db')},
                    key=lambda p: p.stat().st_mtime, reverse=True)
     return found

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import config, pipeline_failures, pipeline_stages, pipeline_state, projects, scanner, store
+from kb import config, pipeline_failures, pipeline_stages, projects, scanner, store
 from kb.chunker import split_chunks
 from kb.collectors import CollectorError, document_failure, item_aliases
 from kb.collectors import wechat_documents, wechat_local
@@ -20,14 +20,10 @@ class WeChatDocumentDropTests(NoBodyBase, unittest.TestCase):
         super().setUp()
         self.excluded = False
         self.real_cli = wechat_local.WeChatLocalCollector._accounts_raw
-        for replacement in (
-                patch.object(config, 'VAULT_ROOT', self.vault),
-                patch.object(config, 'DB_PATH', self.root / 'kb.db'),
-                patch.object(pipeline_state, '_STATE_FILE', self.root / 'pipeline.json'),
-                patch.object(wechat_local.WeChatLocalCollector, '_accounts_raw',
-                             side_effect=self.cli)):
-            replacement.start()
-            self.addCleanup(replacement.stop)
+        replacement = patch.object(wechat_local.WeChatLocalCollector, '_accounts_raw',
+                                   side_effect=self.cli)
+        replacement.start()
+        self.addCleanup(replacement.stop)
 
     def cli(self, *argv, timeout):
         self.assertEqual('articles', argv[0])
@@ -79,7 +75,7 @@ class WeChatDocumentDropTests(NoBodyBase, unittest.TestCase):
         self.assertTrue(chunk_ids)
         store.insert_vectors(self.conn, chunk_ids, [[0.0] * config.EMBEDDING_DIM for item in chunk_ids])
         self.conn.commit()
-        with self.client() as client, patch.object(projects, 'VAULT_ROOT', self.vault), \
+        with self.client() as client, \
              patch.dict(projects._cache, {'sig': None, 'entries': None, 'groups': None}, clear=True):
             self.assertEqual(4, projects.list_tools()['total_entries'])
             response = client.post('/api/pipeline/failures/drop',

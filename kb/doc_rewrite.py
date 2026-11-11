@@ -77,6 +77,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 
+from kb import config
+
 
 def md_index_input(text: str, md_path: Path) -> str:
     """一份 md 文本在**索引眼里**那组模型输入的指纹(标题 / 账号 / 分块正文)。
@@ -120,28 +122,23 @@ def index_input_matches(conn, doc_path: str, text: str) -> bool:
     库里压根没这一行时返回 False:谈不上「进过索引」。
     """
     from kb import store
-    from kb.extract import VAULT_ROOT, input_fingerprint
+    from kb.extract import input_fingerprint
 
     snap = store.doc_input_snapshot(conn, doc_path)
     if snap is None:
         return False
-    return (md_index_input(text, VAULT_ROOT / doc_path)
+    return (md_index_input(text, config.vault_root() / doc_path)
             == input_fingerprint(snap["title"], snap["account"], snap["body"]))
 
 
 def source_name_of(doc_path: str, fallback: str) -> str:
     """这篇 md 所属来源的 `src.name` —— 按**路径**认,认不出来才用 `fallback`。
 
-    `doc_from_text` 只在 frontmatter 没写 `source` 时用它兜底。`config.SOURCES`
-    里每一条都是 `root = VAULT_ROOT / "source" / name`、`name` 就是那级目录名
+    `doc_from_text` 只在 frontmatter 没写 `source` 时用它兜底。`config.sources()`
+    里每一条都是 `root = vault_root() / "source" / name`、`name` 就是那级目录名
     (`tests/test_doc_rewrite_roster.py` 钉着这个等价关系,将来加一条 root 形状
     不同的来源会在那儿红),所以生产里的路径一律推得出来 —— 连「外来编辑把
     `source:` 那行删掉」都判得出(推出来的 `src.name` 和库里记的那个值不同时)。
-
-    **不去遍历 `config.SOURCES` 比 root**:那张表在模块加载时就按当时的
-    `VAULT_ROOT` 把 root 算死了,而夹具一律打桩 `extract.VAULT_ROOT` —— 比 root
-    会在测试里全部失配,于是判据变成「永远不一致」、合法回写从此一次都登记不上,
-    而症状只是「每轮索引都在白重建」,看不出是判据坏了。
 
     **推不出来就退回库里那个值**(`fallback`,即上一次索引写进去的
     `documents.source`)。那时这一档退化成「fm 写了 source 就比它、没写就算
@@ -274,7 +271,6 @@ def index_projection_matches(conn, doc_path: str, before: str | None,
     """
     from kb.chunker import split_chunks
     from kb.config import Source
-    from kb.extract import VAULT_ROOT
     from kb.extract_promo import PROMO_TAG
     from kb.scanner import doc_from_text
     from kb.store import promo_tag_wanted
@@ -291,9 +287,9 @@ def index_projection_matches(conn, doc_path: str, before: str | None,
         return "拿不出动手之前那一份,证不出索引消费的是哪一份"
 
     src = Source(name=source_name_of(doc_path, row["source"] or ""),
-                 root=VAULT_ROOT)
-    doc = doc_from_text(text, VAULT_ROOT / doc_path, src, rel_path=doc_path)
-    was = doc_from_text(before, VAULT_ROOT / doc_path, src, rel_path=doc_path)
+                 root=config.vault_root())
+    doc = doc_from_text(text, config.vault_root() / doc_path, src, rel_path=doc_path)
+    was = doc_from_text(before, config.vault_root() / doc_path, src, rel_path=doc_path)
     for col in ("source", "title", "account", "published", "url"):
         if (row[col] or "") != getattr(doc, col):
             return f"磁盘上的 {col} 和索引里那一个不一样了"
@@ -403,11 +399,10 @@ def register_written(conn, doc_path: str, before: str | None,
     一律只问「文件自己声明的那句话动没动」,不问「库里和文件一样吗」——详见
     `index_projection_matches` 和 `_extraction_claims`。
     """
-    from kb.extract import VAULT_ROOT
     from kb.scanner import file_hash
 
     try:
-        on_disk = (VAULT_ROOT / doc_path).read_text(encoding="utf-8")
+        on_disk = (config.vault_root() / doc_path).read_text(encoding="utf-8")
     except OSError as e:
         return f"写回之后读不出来({e})"
     if on_disk != written:
@@ -542,12 +537,12 @@ def rewriting(conn, doc_path: str, on_wait=_default_on_wait):
     里)—— 「等不到锁」的语义就是「什么都没做」,调用方据此自己收场(两条旁路都
     是:把这一步收住,别把整趟带崩)。等的时候默认出声,见 `_default_on_wait`。
     """
-    from kb.extract import VAULT_ROOT, _still_indexed
+    from kb.extract import _still_indexed
     from kb.maintenance import maintenance_lock
 
     if conn.in_transaction:
         conn.commit()                 # 锁序:见 docstring,这件事由这里负责
-    doc = Rewriting(doc_path, VAULT_ROOT / doc_path)
+    doc = Rewriting(doc_path, config.vault_root() / doc_path)
     with maintenance_lock(on_wait=on_wait):
         if not _still_indexed(conn, doc_path):
             doc.reason = "这一篇已经不在库里或 vault 里了"

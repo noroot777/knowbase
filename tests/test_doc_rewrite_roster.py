@@ -239,13 +239,13 @@ class CallSiteRosterTests(unittest.TestCase):
     def test_every_source_lives_under_the_path_shape_the_fallback_assumes(self):
         """`source_name_of` 按 `source/<name>/...` 推来源名 —— 钉住这个前提。
 
-        `config.SOURCES` 里每一条现在都是 `root = VAULT_ROOT/"source"/name`。
+        `config.sources()` 里每一条现在都是 `root = vault_root()/"source"/name`。
         哪天加一条 root 形状不同的来源,那个推法对它就只能退回库里那个值(判据
         在那一篇上退化一档),这条红是来提醒改判据,不是来拦新来源的。
         """
-        from kb.config import SOURCES, VAULT_ROOT
-        for src in SOURCES:
-            self.assertEqual(VAULT_ROOT / "source" / src.name, src.root,
+        from kb import config
+        for src in config.sources():
+            self.assertEqual(config.vault_root() / "source" / src.name, src.root,
                              f"来源 {src.name} 的 root 不是那个形状了")
 
 

@@ -30,6 +30,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from kb import config
 from kb.feeds import registry as reg, sync, x_article, x_browser
 from kb.feeds.x_cdp import Chrome
 from kb.web import pages
@@ -200,7 +201,7 @@ class RepostContextTests(ChannelBase):
         sync.export('social', hold_untranslated=False)
         with reg.db() as c:
             row = c.execute('SELECT body, path FROM feed_items').fetchone()
-        md = (sync.VAULT_ROOT / row['path']).read_text(encoding='utf-8')
+        md = (config.vault_root() / row['path']).read_text(encoding='utf-8')
         return row['body'], md
 
     def test_the_repost_context_survives_the_article_fill(self):
@@ -269,9 +270,8 @@ class ReaderRoundTripTests(ChannelBase):
         with reg.db() as c:
             rel = c.execute('SELECT path FROM feed_items').fetchone()['path']
         self.assertIn(body.splitlines()[0],
-                      (sync.VAULT_ROOT / rel).read_text(encoding='utf-8'))
-        with patch.object(pages, 'VAULT_ROOT', sync.VAULT_ROOT), \
-                patch.object(pages.store, 'connect', _no_docs):
+                      (config.vault_root() / rel).read_text(encoding='utf-8'))
+        with patch.object(pages.store, 'connect', _no_docs):
             html = pages.doc_page(rel).body.decode('utf-8')
         out = Path(self.shell.name) / 'doc.html'
         vendor = out.parent / 'vendor'
@@ -332,8 +332,7 @@ class ReaderRoundTripTests(ChannelBase):
 
 
 def _no_docs(*a, **kw):
-    """`doc_page` 要查一行 `documents`。这一组不建索引,所以给它一个空表 —— 别去
-    碰生产那个 kb.db(`store.connect` 会在它上面跑迁移)。"""
+    """`doc_page` 要查一行 `documents`。这一组不建索引,所以给它一个空表。"""
     import sqlite3
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row

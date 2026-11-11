@@ -19,8 +19,7 @@
   `pipeline_state.X` patch 或调用,不再导的话那些 patch 悄悄打在没人读的位置上而广域回归全绿。
   **依赖只许一个方向**:`pipeline_history` 在函数体里晚导入 `pipeline_state`(模块级会成环),反过来
   那一侧是模块顶上的再导出。
-- **历史文件的位置从 `_STATE_FILE` 派生,不另立模块变量**(`_history_file()`)。测试隔离只 patch
-  `_STATE_FILE`;另立一个的话漏 patch 的用例会去写**生产**那份历史,而测试输出上一个字都看不见。
+- **历史文件的位置从 `pipeline_state._state_file()` 派生**(`_history_file()`),和状态文件永远在同一个目录。
 - **落盘原语和候选判据待在 `pipeline_persist`,一律不碰 `_state`**,要比哪一份传哪一份进来;
   `pipeline_state` 只包一层默认 `_state` 的 `result_version`。这边错一下是「恢复之后拿错了一轮、重试
   去抓上一轮的来源」,不许跟运行状态(阶段、日志、锁、收尾)混在一处。

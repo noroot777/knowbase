@@ -12,7 +12,7 @@ from kb import projects as projlib
 from kb import store
 from kb.scanner import body_version
 from kb.search import Filters, search
-from kb.web.common import VAULT_NAME, indexed_doc_version, read_doc_text
+from kb.web.common import vault_name, indexed_doc_version, read_doc_text
 
 router = APIRouter()
 
@@ -53,7 +53,7 @@ def api_search(
                 # 那时如实报空串(「说不出」),口径和事故形态在
                 # `common.indexed_doc_version`。
                 "doc_version": indexed_doc_version(h.path, h.content_hash),
-                "vault": VAULT_NAME,
+                "vault": vault_name(),
             })
         return {"hits": out}
     finally:
@@ -126,7 +126,7 @@ def api_project_detail(norm: str):
     d = projlib.get_tool(norm)
     if d is None:
         raise HTTPException(404, "没有这个工具")
-    d["vault"] = VAULT_NAME
+    d["vault"] = vault_name()
     return d
 
 
@@ -149,4 +149,4 @@ def api_doc(path: str):
         raise HTTPException(404, "文档不在索引里")
     text = read_doc_text(path)
     return {"path": path, "title": row["title"], "content": text,
-            "version": body_version(text), "vault": VAULT_NAME}
+            "version": body_version(text), "vault": vault_name()}

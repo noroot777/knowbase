@@ -29,10 +29,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb.config import DATA_DIR, VAULT_ROOT, VIDEOS_ROOT
+from kb import config
 
-OUT_ROOT = VAULT_ROOT / "source" / "dr-video-projects"
-STATE_PATH = DATA_DIR / "video_projects_state.json"
+
+def out_root_default() -> Path:
+    return config.vault_root() / "source" / "dr-video-projects"
+
+
+def state_path() -> Path:
+    return config.data_dir() / "video_projects_state.json"
+
+
 TZ = timezone(timedelta(hours=8))
 
 # 两步都走 kb.llm 的 API 通道;用哪家的哪个模型由设置面板的
@@ -142,16 +149,16 @@ def _llm(prompt: str, model, timeout: int, max_tokens: int = 8192) -> str:
 
 
 def load_state() -> dict:
-    if STATE_PATH.exists():
-        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    if state_path().exists():
+        return json.loads(state_path().read_text(encoding="utf-8"))
     return {"videos": {}}
 
 
 def save_state(state: dict) -> None:
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE_PATH.with_suffix(".json.tmp")
+    state_path().parent.mkdir(parents=True, exist_ok=True)
+    tmp = state_path().with_suffix(".json.tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(STATE_PATH)
+    tmp.replace(state_path())
 
 
 def _slug(name: str) -> str:
@@ -168,7 +175,7 @@ def _acquire_lock() -> None:
     拿不到锁退出码 3(管道据此把条目化阶段标为跳过)。"""
     global _LOCK_FILE
     from kb import filelock
-    lock_path = STATE_PATH.with_suffix(".lock")
+    lock_path = state_path().with_suffix(".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     _LOCK_FILE = open(lock_path, "w")
     try:
@@ -197,7 +204,7 @@ def scan_candidates() -> dict[str, dict]:
 
     返回 {video_id: {dir, title, channel, duration, published, url, ...}}"""
     cands: dict[str, dict] = {}
-    for d in sorted(VIDEOS_ROOT.iterdir()):
+    for d in sorted(config.videos_root().iterdir()):
         if not d.is_dir():
             continue
         meta_p = d / "metadata" / "youtube_metadata.json"
@@ -275,7 +282,7 @@ def _read_summary(vdir: Path) -> str:
 # ---------------------------------------------------------------- gate
 
 def gate_one(info: dict) -> dict:
-    vdir = VIDEOS_ROOT / info["dir"]
+    vdir = config.videos_root() / info["dir"]
     chapters = _read_chapters(vdir)
     ch_lines = "\n".join(f"- {c.get('title', '')}: {c.get('summary', '')}" for c in chapters) or "(无)"
     prompt = GATE_PROMPT.format(
@@ -430,7 +437,7 @@ def write_entry(entry: dict, vid: str, info: dict, out_root: Path) -> Path:
 
 def transcribe_one(vid: str, rec: dict, info: dict, model=None) -> tuple[list[dict], str]:
     model = model or _stage_model("transcribe")
-    vdir = VIDEOS_ROOT / info["dir"]
+    vdir = config.videos_root() / info["dir"]
     transcript = srt_to_text(vdir / "subtitles" / "source.srt")
     chapters = _read_chapters(vdir)
     ch_lines = "\n".join(f"- [{int(c.get('start', 0)) // 60}min] {c.get('title', '')}: {c.get('summary', '')}"
@@ -451,7 +458,7 @@ def transcribe_one(vid: str, rec: dict, info: dict, model=None) -> tuple[list[di
 def cmd_transcribe(args) -> int:
     state = load_state()
     cands = scan_candidates()
-    out_root = Path(args.out).expanduser() if args.out else OUT_ROOT
+    out_root = Path(args.out).expanduser() if args.out else out_root_default()
     todo = []
     for vid, rec in state["videos"].items():
         if args.video and vid != args.video:

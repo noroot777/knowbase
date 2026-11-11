@@ -3,6 +3,7 @@ import re
 import time
 from datetime import datetime, timezone
 
+from kb import config
 from kb.youtube import discovery_pages, login, media, throttle
 from kb.youtube.diagnosis import ToolFailure, dropped
 from kb.youtube.settings import of
@@ -108,7 +109,7 @@ def parsed(output, url, source):
 
 
 def fetch(source, settings, deadline, notes=None):
-    output = media.DATA_DIR / 'youtube' / 'channels' / f"window-{int(source['id'])}.jsonl"
+    output = config.data_dir() / 'youtube' / 'channels' / f"window-{int(source['id'])}.jsonl"
     evidence, entries, page = [], {}, {}
     floor = stamp(source.get('discovery_after'))
     arguments = ['--flat-playlist', '--extractor-args', 'youtubetab:approximate_date',

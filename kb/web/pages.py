@@ -17,9 +17,9 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
 from kb import store
-from kb.config import VAULT_ROOT
+from kb import config
 from kb.scanner import body_version, read_md_text
-from kb.web.common import VAULT_NAME, _STATIC
+from kb.web.common import vault_name, _STATIC
 from kb.web.doc_links import _DOC_LINKS_JS
 
 router = APIRouter()
@@ -74,7 +74,7 @@ def catgraph_page(name: str):
 
 
 def _graph_file(fname: str):
-    f = VAULT_ROOT / fname
+    f = config.vault_root() / fname
     if not f.is_file():
         raise HTTPException(
             404, f"{fname} 还没生成,先跑一次全流程同步(wiki 阶段会生成)")
@@ -611,7 +611,7 @@ def _script_json(value: str) -> str:
 @router.head("/doc/{doc_path:path}", include_in_schema=False)
 @router.get("/doc/{doc_path:path}")
 def doc_page(doc_path: str):
-    root = VAULT_ROOT.resolve()
+    root = config.vault_root().resolve()
     full = (root / doc_path).resolve()
     if root != full and root not in full.parents:
         raise HTTPException(403, "路径越界")
@@ -654,7 +654,7 @@ def doc_page(doc_path: str):
             meta_parts.append(
                 f'<a href="{html_mod.escape(safe)}" target="_blank" rel="noopener">原文{_EXT_ARROW}</a>'
             )
-    obs = (f"obsidian://open?vault={quote(VAULT_NAME)}"
+    obs = (f"obsidian://open?vault={quote(vault_name())}"
            f"&file={quote(doc_path.removesuffix('.md'))}")
     meta_parts.append(f'<a href="{obs}">在 Obsidian 打开</a>')
 

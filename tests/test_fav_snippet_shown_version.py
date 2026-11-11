@@ -22,11 +22,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb import maintenance                                     # noqa: E402
+from kb import config                                          # noqa: E402
 from kb.feeds import registry as reg                           # noqa: E402
 from kb.feeds import sync                                      # noqa: E402
 from kb.feeds.exported import item_body_md                     # noqa: E402
@@ -43,12 +42,8 @@ class SubsRowVersionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.vault = self.root / 'vault'
-        # 维护锁的 lockfile 在 DATA_DIR 下:不指到 tmp 的话这几条会去 flock 生产
-        # 那一个,被 kb-web 正在跑的一轮索引(整趟持锁)挂住(见 kb.maintenance)。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(sync, 'VAULT_ROOT', self.vault)):
-            p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.vault)
+        box.start(); self.addCleanup(box.stop)
         self.source = reg.save_subscription('rss', {'name': 'Blog',
                                                     'url': 'https://e.org/f.xml'})
         reg.put_items(self.source, [{'url': 'https://e.org/post-1',
@@ -126,8 +121,8 @@ class IndexedHitVersionTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.vault = Path(temp.name)
-        p = patch.object(web_common, 'VAULT_ROOT', self.vault)
-        p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(vault_root=self.vault)
+        box.start(); self.addCleanup(box.stop)
         self.rel = 'source/rss/post.md'
         self.full = self.vault / self.rel
         self.full.parent.mkdir(parents=True, exist_ok=True)

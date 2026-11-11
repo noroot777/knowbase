@@ -582,13 +582,11 @@ def _drop_extraction(paths: list[str]) -> None:
     `''` 只会让它多走一趟存量补判。
 
     kb.db 的连接现开现关:`kb/feeds` 这一侧平时压根不碰它(`store.connect` 还
-    要加载 sqlite_vec 扩展),只有真有条目换过正文时才付这笔钱。`config.DB_PATH`
-    现读而不是用 `connect` 的默认参数 —— 后者在函数定义时就绑死了,测试没法把
-    它指到临时库上去。
+    要加载 sqlite_vec 扩展),只有真有条目换过正文时才付这笔钱。
     """
-    from kb import config, store        # 延迟导入:别让 kb/feeds 在导入期拖进 sqlite_vec
+    from kb import store        # 延迟导入:别让 kb/feeds 在导入期拖进 sqlite_vec
     like = ' OR '.join(['tag LIKE ?'] * len(STALE_TAG_PREFIXES))
-    conn = store.connect(config.DB_PATH)
+    conn = store.connect()
     try:
         for i in range(0, len(paths), 400):
             batch = paths[i:i + 400]

@@ -59,12 +59,12 @@ _POLL = 0.02
 def _file():
     """账本就在状态文件旁边。
 
-    **从 `ps._STATE_FILE` 派生,不另立一个模块变量** —— 理由同
+    **从 `ps._state_file()` 派生,不另立一个模块变量** —— 理由同
     `pipeline_state._history_file`:测试隔离落盘时 patch 的是那一个,另立一个的话
     每个走到这里的测试都得记着再 patch 一次,而漏掉的那个会去写**生产**那份账本,
     漏没漏在测试输出上一个字都看不见。
     """
-    f = ps._STATE_FILE
+    f = ps._state_file()
     return f.with_name(f"{f.stem}_dropped{f.suffix}")
 
 

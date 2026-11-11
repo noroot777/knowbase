@@ -3,7 +3,7 @@
 从 `kb.feeds.sync` 拆出来的 —— 合并主干之后 `sync.py` 到了 703 行,越过本仓
 700 行硬上限,而这一块是它里面最独立的一个职责(硬约束和事故形态都在
 `docs/decisions/history-depth.md`):只依赖
-`registry`,不碰 `_stage` / `_state` / `VAULT_ROOT` 这些**被测试打桩的模块
+`registry`,不碰 `_stage` / `_state` 这些**被测试打桩的模块
 变量** —— 那种名字搬走之后 `patch.object(sync, ...)` 只改到一份副本,所以
 预取和 `_repointed` 那两组都留在原处。
 

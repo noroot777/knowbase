@@ -25,15 +25,13 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "wiki"))
 
-from kb import cli, doc_rewrite, extract, maintenance, scanner, search, store  # noqa: E402
-from kb.chunker import split_chunks                                            # noqa: E402
-from kb.config import Source                                                   # noqa: E402
+from kb import cli, config, doc_rewrite, scanner, search, store  # noqa: E402
+from kb.chunker import split_chunks                             # noqa: E402
+from kb.config import Source                                    # noqa: E402
 
 import backfill_youtube_summaries as summaries   # noqa: E402
 import wiki_daily                                # noqa: E402
 import wikilib                                   # noqa: E402
-
-_REAL_CONNECT = store.connect
 
 OLD_TOKEN = "oldindexedtoken"
 NEW_TOKEN = "rivalchangedtoken"
@@ -80,18 +78,13 @@ class Vault(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.data = self.root / "data"
         self.vault = self.root / "vault"
-        self.db = self.data / "kb.db"
         self.data.mkdir(parents=True)
         self.addCleanup(self._tmp.cleanup)
-        for p in (mock.patch.object(store, "connect",
-                                    lambda *a, **k: _REAL_CONNECT(self.db)),
-                  mock.patch.object(extract, "VAULT_ROOT", self.vault),
-                  mock.patch.object(scanner, "VAULT_ROOT", self.vault),
-                  mock.patch.object(wikilib, "VAULT", self.vault),
-                  mock.patch.object(maintenance, "DATA_DIR", self.data)):
-            p.start()
-            self.addCleanup(p.stop)
-        self.conn = _REAL_CONNECT(self.db)
+        box = config.sandbox(data_dir=self.data, vault_root=self.vault)
+        box.start()
+        self.addCleanup(box.stop)
+        self.db = config.db_path()
+        self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
 
     # ── 摆盘 ──────────────────────────────────────────────────────────────────
@@ -246,7 +239,7 @@ class Vault(unittest.TestCase):
             sources = [Source(name, self.vault / 'source' / name)
                        for name in self.SOURCES.values()
                        if (self.vault / 'source' / name).is_dir()]
-            with mock.patch.object(scanner, 'SOURCES', sources):
+            with config.sandbox(sources=sources):
                 yield from scanner.scan_all(**kwargs)
 
         out = io.StringIO()
@@ -275,7 +268,7 @@ class Vault(unittest.TestCase):
 
     def universe(self):
         """`wikilib.Universe` —— dr-gzh 已提取文档的那份快照(linkify 的名单)。"""
-        conn = _REAL_CONNECT(self.db)
+        conn = store.connect(self.db)
         try:
             return wikilib.Universe(conn)
         finally:

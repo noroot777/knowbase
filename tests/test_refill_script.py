@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kb import extract, pipeline_retry, store
+from kb import config, extract, pipeline_retry, store
 from kb.pipeline_daybook import _book_file
 
 
@@ -217,7 +217,7 @@ class RefillScriptTests(unittest.TestCase):
         # **起跑核对的两边都要 patch**:`last_result()` 和锁内那道核对走同一份口径
         # (`_latest_locked`),只换其中一个的话手工摆的这份快照跟另一边岔开,核对会
         # 如实报「这期间又跑完了一轮」。这一局测的是坏配置下别的阶段还能不能起。
-        with patch.object(pstate, "_STATE_FILE", Path(self.tmp.name) / "state.json"), \
+        with config.sandbox(data_dir=self.tmp.name), \
              patch.object(pipeline_retry, "last_result", return_value=last), \
              patch.object(pipeline_retry, "_latest_locked", return_value=last), \
              patch.object(pipeline_retry, "_run_index", lambda: ran.append("index")), \

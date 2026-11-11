@@ -125,11 +125,11 @@ def promo_tag_in_md(doc_path: str) -> bool:
 
     读不出来(文件没了、编码坏了)**不吞**:交给调用方当一次没完成的交付。
     """
-    from kb.extract import VAULT_ROOT
+    from kb import config
     from kb.scanner import frontmatter_tags, parse_frontmatter
 
     fm, _ = parse_frontmatter(
-        (VAULT_ROOT / doc_path).read_text(encoding="utf-8"))
+        (config.vault_root() / doc_path).read_text(encoding="utf-8"))
     return PROMO_TAG in frontmatter_tags(fm)
 
 
@@ -170,10 +170,10 @@ def disk_input_indexed(conn, path: str) -> bool:
     """
     from kb import store
     from kb.doc_rewrite import index_input_matches
-    from kb.extract import VAULT_ROOT
+    from kb import config
     from kb.scanner import file_hash
 
-    text = (VAULT_ROOT / path).read_text(encoding="utf-8")
+    text = (config.vault_root() / path).read_text(encoding="utf-8")
     if not store.doc_needs_reindex(conn, path, file_hash(text)):
         return True                 # 整个文件都对得上,那三样自然对得上
     return index_input_matches(conn, path, text)

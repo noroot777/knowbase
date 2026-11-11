@@ -14,10 +14,9 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from kb import config, maintenance
-from kb.feeds import registry as reg, sync
+from kb import config
+from kb.feeds import registry as reg
 from tests import intake_diag_fixture as fixture
 
 
@@ -32,14 +31,9 @@ class DiagCase(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        # 维护锁的 lockfile 在 DATA_DIR 下,kb.db 在 config.DB_PATH 上:不指到 tmp
-        # 的话这些用例会去 flock 生产那一个、写生产索引库(口径同
-        # `tests/test_feed_fulltext.py` 的那段说明)。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(config, 'DB_PATH', self.root / 'kb.db'),
-                  patch.object(sync, 'VAULT_ROOT', self.root / 'vault')):
-            p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.root / 'vault')
+        box.start()
+        self.addCleanup(box.stop)
 
     def seed(self) -> dict:
         """摆整套样例,返回 `{'agg': id, ...}`。"""

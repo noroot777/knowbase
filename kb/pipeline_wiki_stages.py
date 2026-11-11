@@ -26,7 +26,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from kb.config import VIDEOS_ROOT
+from kb import config
 from kb.pipeline_state import _log, _now, _stage, _state
 
 
@@ -110,7 +110,6 @@ def _fail_wiki(proc, bad: list[str], detail: str) -> None:
 # ── 条目化阶段:工具/项目拆条目(dr-gzh-projects / dr-video-projects)─────────────
 
 KB_DIR = Path(__file__).resolve().parent.parent
-VIDEOS_DIR = VIDEOS_ROOT
 
 
 def _run_export_script(script: str, *argv: str, timeout_min: int):
@@ -193,7 +192,7 @@ def _run_projects() -> None:
         ("gzh 条目化", "gzh_projects_export.py",
          ["transcribe", "--since", since], 60),
     ]
-    if VIDEOS_DIR.is_dir():
+    if config.videos_root().is_dir():
         steps += [
             ("视频 gate", "video_projects_export.py", ["gate"], 20),
             ("视频转写", "video_projects_export.py", ["transcribe"], 90),

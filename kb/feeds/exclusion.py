@@ -42,9 +42,9 @@ def failure(item, reason, kind: str | None = None, step: str | None = None) -> d
 def _export_path(kind: str, relative: str) -> Path | None:
     if not relative:
         return None
-    vault = config.VAULT_ROOT.resolve()
+    vault = config.vault_root().resolve()
     root = (vault / 'source' / kind).resolve()
-    path = (config.VAULT_ROOT / relative).resolve()
+    path = (config.vault_root() / relative).resolve()
     if (Path(relative).is_absolute() or not root.is_relative_to(vault)
             or not path.is_relative_to(root) or path.suffix != '.md'):
         raise CollectorError('导出路径不属于这一来源，未执行移除')
@@ -54,9 +54,9 @@ def _export_path(kind: str, relative: str) -> Path | None:
 def _cleanup(kind: str, relatives: list[str]) -> None:
     for relative in relatives:
         _export_path(kind, relative).unlink(missing_ok=True)
-    if config.DB_PATH.is_file():
+    if config.db_path().is_file():
         from kb import store
-        conn = store.connect(config.DB_PATH)
+        conn = store.connect()
         try:
             store.remove_documents(conn, relatives)
             conn.commit()

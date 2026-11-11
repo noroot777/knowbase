@@ -41,7 +41,7 @@ class Intake:
         self.notices = {}
         self.observations, self.receipts = {}, {}
         self.blocked, self.cool = '', None
-        self.profile = str(x_channels.BROWSER_PROFILE)
+        self.profile = str(x_channels.browser_profile())
         self.bounds = {source['id']: store.floor_for(source, self.now) for source in sources}
 
     def stop(self):

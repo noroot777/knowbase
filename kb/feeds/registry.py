@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-from kb.config import DATA_DIR
+from kb import config
 from kb.feeds import read_ready
 from kb.feeds.exclusion import item_key
 # 库结构整组搬去了 `kb/feeds/schema.py`(这边到了 700 行上限):建表语句、后加的
@@ -40,7 +40,11 @@ from kb.feeds.targets import (ID_PREFIX, NAME_PREFIX,   # noqa: F401 - 再导出
                               target_source_id, target_source_name)
 from kb.source_types import feed_types, permits_link_body
 
-DB_PATH = DATA_DIR / 'feeds.db'
+
+def db_path() -> Path:
+    return config.data_dir() / 'feeds.db'
+
+
 KINDS = {k: s.label for k, s in feed_types().items()}
 
 
@@ -239,8 +243,8 @@ def read_db(timeout=30):
         with db(timeout=max(0.0, until - time.monotonic()), deadline=until):
             pass
     # 库已经是当前样子就不碰写锁;真要迁也只等 `timeout` 里剩下的那点(`read_ready`)。
-    read_ready.ensure(DB_PATH, _build, migrate, deadline)
-    conn = sqlite3.connect(DB_PATH.resolve().as_uri() + '?mode=ro', uri=True,
+    read_ready.ensure(db_path(), _build, migrate, deadline)
+    conn = sqlite3.connect(db_path().resolve().as_uri() + '?mode=ro', uri=True,
                            timeout=max(0.0, deadline - time.monotonic()))
     conn.row_factory = sqlite3.Row
     try:
@@ -253,8 +257,8 @@ def read_db(timeout=30):
 @contextmanager
 def db(timeout=30, deadline: float | None = None):
     """`deadline`(`time.monotonic()` 口径):建表补列这一段整笔最多等到那一刻(`read_db` 用)。"""
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=timeout)
+    db_path().parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path(), timeout=timeout)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys=ON')
     # 切 journal 模式要的是**排他锁**,而 SQLite 对这条语句**不走 busy handler**
@@ -276,7 +280,7 @@ def db(timeout=30, deadline: float | None = None):
         _build(conn)
         _wait_until(conn, deadline)
         conn.commit()
-        read_ready.mark(DB_PATH)
+        read_ready.mark(db_path())
         yield conn
         conn.commit()
     except Exception:

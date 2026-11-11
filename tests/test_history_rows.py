@@ -45,7 +45,7 @@ class HistoryRowTests(RoundStore):
         self.assertEqual(['run-1'], [r['run_id'] for r in pipeline.load_history()])
         finish_round(['index', 'extract'], None, batch, run_id='run-2',
                      started='2026-10-14 09:30:00')
-        disk = json.loads(ps._STATE_FILE.read_text(encoding='utf-8'))
+        disk = json.loads(ps._state_file().read_text(encoding='utf-8'))
         rows = pipeline.load_history()
         self.assertEqual(['run-2'], [r['run_id'] for r in rows], '一轮日报占了两条历史')
         for name, got in (('盘上那份', disk), ('历史那条', rows[0])):

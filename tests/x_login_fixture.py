@@ -248,9 +248,7 @@ class FakeChrome:
 class ImportBase(ChannelBase):
     def setUp(self):
         super().setUp()
-        self.ledger = self.root / 'x-login-import.json'
-        p = patch.object(x_login_import, 'LEDGER', self.ledger)
-        p.start(); self.addCleanup(p.stop)
+        self.ledger = x_login_import.ledger()
         self.profile = str(self.root / 'profile')
         # **默认拒绝:没摆桩的用例一步都不许走出这台机器。**
         # 这不是洁癖 —— 跑这套测试的机器上很可能正开着一个勾了远程调试的 Chrome

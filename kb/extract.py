@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from kb.config import SOURCES, VAULT_ROOT
+from kb import config
 from kb.norm import entity_norm, kind_norm
 
 # 提取走 kb.llm 的 API 通道,用哪家的哪个模型由设置面板的「管道 · 提取打标」
@@ -282,7 +282,7 @@ def writeback_extraction(conn, doc_path: str, data: dict,
             # 那几句话(标签、summary、project/kind)动没动」—— 只有 hash 的话,
             # 「库里有、md 上没有」的两种来源分不开(合法的「提取只落库没回写」
             # 和外来编辑刚删掉那行标签),判据只能二选一地放过一种。
-            before: str | None = (VAULT_ROOT / doc_path).read_text(
+            before: str | None = (config.vault_root() / doc_path).read_text(
                 encoding="utf-8")
         except OSError:
             # 读不出来就交 None:登记那边一律拒绝(第三样证明本来也会 0 行,
@@ -440,7 +440,7 @@ def body_gap(path: str, body: str) -> str:
     from kb.chunker import strip_markup
     from kb.scanner import normalize_body, parse_frontmatter
     try:
-        raw = (VAULT_ROOT / path).read_text(encoding="utf-8")
+        raw = (config.vault_root() / path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return NO_BODY_EMPTY
     _fm, md_body = parse_frontmatter(raw)
@@ -496,7 +496,7 @@ def pending_docs(conn, limit: int = 0) -> list:
     只有「候选里压根没有 feeds 来源的文档」那一档不去碰 feeds.db:全新安装、
     纯绿泡泡的库本来就没有那个文件,为它抛是在报一个不存在的故障。
     """
-    pre_tagged_sources = {s.name for s in SOURCES if s.pre_tagged}
+    pre_tagged_sources = {s.name for s in config.sources() if s.pre_tagged}
     ph = ",".join("?" * len(pre_tagged_sources))
     base = f"""
         FROM documents

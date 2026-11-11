@@ -13,7 +13,7 @@ from hashlib import blake2b
 from pathlib import Path
 from threading import Lock
 
-from kb.config import VAULT_ROOT
+from kb import config
 from kb.norm import entity_norm, kind_norm
 from kb.scanner import body_version, parse_frontmatter, read_md_text
 
@@ -24,7 +24,7 @@ _cache: dict = {"sig": None, "entries": None, "groups": None}
 
 
 def _roots() -> list[Path]:
-    return [VAULT_ROOT / "source" / s for s in PROJECT_SOURCES]
+    return [config.vault_root() / "source" / s for s in PROJECT_SOURCES]
 
 
 def _scan_sig() -> tuple[int, float]:
@@ -50,7 +50,7 @@ def _load_entry(path: Path) -> dict | None:
         return None
     tags = fm.get("tags") or []
     return {
-        "path": str(path.relative_to(VAULT_ROOT)),
+        "path": str(path.relative_to(config.vault_root())),
         "norm": entity_norm(name),
         "name": name,
         "kind": kind_norm(str(fm.get("kind") or "")),
@@ -277,7 +277,7 @@ def get_tool(norm: str) -> dict | None:
     for e in g["entries"]:
         body, version = "", ""
         try:
-            text = read_md_text(VAULT_ROOT / e["path"])
+            text = read_md_text(config.vault_root() / e["path"])
         except OSError:
             text = None
         if text is not None:

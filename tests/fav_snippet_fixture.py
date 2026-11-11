@@ -25,16 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi import FastAPI                                    # noqa: E402
 from fastapi.testclient import TestClient                      # noqa: E402
 
-from kb import favbrain, maintenance, store                    # noqa: E402
+from kb import config, favbrain, store                         # noqa: E402
 from kb.scanner import body_version                            # noqa: E402
-from kb.web import common as web_common                        # noqa: E402
 from kb.web import favorites_api                               # noqa: E402
 
 
-#: 真的那个 `connect`。夹具把 `store.connect` 换成"默认连到这次的临时库",于是
-#: `favorites_api` / `favbrain` 里那些不带参数的 `store.connect()` 全落在沙箱上。
-#: patch 走 `mock.patch.object`,退出时自动还原 —— 不碰 `KB_DATA_DIR`,那个变量是
-#: 整组测试共用的,打桩泄漏出去会带红别人。
+#: `store.connect` 本身。用例拿它按**显式路径**开库(摆老库、重启后再连一次);
+#: `favorites_api` / `favbrain` 里那些不带参数的 `store.connect()` 落在哪个库上,
+#: 由 `snip_client` 圈的那个数据目录决定。
 REAL_CONNECT = store.connect
 
 DOC = "source/dr-gzh/live.md"
@@ -57,7 +55,7 @@ tags:
 
 
 def seed_vault(test: unittest.TestCase, root: Path, text: str = DOC_MD) -> str:
-    """盘上真摆一篇 `DOC`,把 `kb.web.common.VAULT_ROOT` 指过去;回它的正文版本号。
+    """盘上真摆一篇 `DOC`,把 vault 根指过去;回它的正文版本号。
 
     绑文档的收藏落库前要按**盘上此刻**那一份算一次版本号(`_doc_version_now`),
     所以这些用例不能只有 documents 里那一行 —— 没有文件的话一律 503。
@@ -65,24 +63,23 @@ def seed_vault(test: unittest.TestCase, root: Path, text: str = DOC_MD) -> str:
     full = root / DOC
     full.parent.mkdir(parents=True, exist_ok=True)
     full.write_text(text, encoding="utf-8")
-    # 打的是 `kb.web.common` 那一份:读文件和"读不出来怎么报"的口径收在那儿
-    # (`read_doc_text`),收藏那一头只是它的消费方。
-    patch = mock.patch.object(web_common, "VAULT_ROOT", root)
-    patch.start()
-    test.addCleanup(patch.stop)
+    box = config.sandbox(vault_root=root)
+    box.start()
+    test.addCleanup(box.stop)
     return body_version(text)
 
 
 def snip_client(test: unittest.TestCase, db: Path) -> TestClient:
-    """把 `store.connect` 指到这个库上,返回一个只挂收藏路由的 client。
+    """把数据目录圈到 `db` 所在的那个目录上,返回一个只挂收藏路由的 client。
 
-    行动卡默认拦掉 —— 那是后台线程里的模型调用,验存取的用例不该碰它;
-    真要验行动卡的那几条自己放开。
+    `db` 得是那个目录下的 `kb.db`:不带参数的 `store.connect()` 连的就是它,
+    维护锁和分诊缓存也跟着落在同一个目录里。行动卡默认拦掉 —— 那是后台线程里的
+    模型调用,验存取的用例不该碰它;真要验行动卡的那几条自己放开。
     """
-    patch = mock.patch.object(
-        store, "connect", lambda db_path=db: REAL_CONNECT(db_path))
-    patch.start()
-    test.addCleanup(patch.stop)
+    box = config.sandbox(data_dir=Path(db).parent)
+    box.start()
+    test.addCleanup(box.stop)
+    test.assertEqual(Path(db), config.db_path(), "这个库不是数据目录下的那个 kb.db")
     quiet = mock.patch.object(favbrain, "extract_action_async", lambda i: None)
     quiet.start()
     test.addCleanup(quiet.stop)
@@ -108,13 +105,8 @@ class ApiFixture(unittest.TestCase):
         self.vault = Path(self.temp.name) / "vault"
         self.version = seed_vault(self, self.vault)
         # 绑文档的那一类落库要取**维护锁**(`favorites_api._bind_and_insert`),
-        # 锁文件在 `DATA_DIR` 下。打到这次的临时目录上:用真的那个 `data/` 时,
-        # 本机正跑着的一轮同步/索引攥着同一把锁,这几条用例就会等到超时、拿一片
-        # 503 变成假红(而且那是**别人的**锁,不是用例自己的事)。**不碰
-        # `KB_DATA_DIR`**,那个变量整组测试共用。
-        lock = mock.patch.object(maintenance, "DATA_DIR", Path(self.temp.name))
-        lock.start()
-        self.addCleanup(lock.stop)
+        # 锁文件在数据目录下 —— `snip_client` 把它圈在这次的临时目录里,不会和
+        # 本机正跑着的一轮同步/索引抢同一把锁。
         self.client = snip_client(self, self.db)
 
     def seed_chat(self, title="一轮问答"):

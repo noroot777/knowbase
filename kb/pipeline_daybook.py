@@ -104,15 +104,9 @@ _PENDING_DAYS = 2
 
 
 def _book_file():
-    """账本就在 `_STATE_FILE` 旁边。
-
-    **从它派生,不另立一个模块变量** —— 理由同 `pipeline_state._history_file`:
-    测试隔离落盘时 patch 的只有 `_STATE_FILE`,另立一个的话每个走到 `_end_run()`
-    的用例都得记着再 patch 一次,而漏掉的那个会去写**生产**那份账本,漏没漏在测试
-    输出上一个字都看不见。
-    """
-    return ps._STATE_FILE.with_name(
-        f'{ps._STATE_FILE.stem}_today{ps._STATE_FILE.suffix}')
+    """账本就在 `_state_file()` 旁边,名字从它派生。"""
+    return ps._state_file().with_name(
+        f'{ps._state_file().stem}_today{ps._state_file().suffix}')
 
 
 def _day(now: datetime | None = None) -> str:

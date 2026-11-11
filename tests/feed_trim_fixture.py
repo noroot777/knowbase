@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from kb import maintenance, scanner, store
+from kb import config, scanner, store
 from kb.feeds import registry as reg, sync
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,31 +22,18 @@ trim = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(trim)
 
 OLD = 'https://example.org/old-post'
-_real_connect = store.connect
 _real_busy = trim._pipeline_busy          # setUp 会把它换成桩,先留一份真的
 
 
 class TrimFixture:
-    """把 feeds.db / vault / kb.db / 维护锁文件全指到一个临时目录里。
-
-    `maintenance.DATA_DIR` 也要指过来:不指的话这些用例会去 flock 生产那个
-    lockfile —— 既可能被一轮真在跑的索引堵住,也可能反过来把它堵住。
-    """
+    """把 feeds.db / vault / kb.db / 维护锁文件全圈在一个临时目录里。"""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.vault = self.root / 'vault'
-        for target, attr, value in ((reg, 'DB_PATH', self.root / 'feeds.db'),
-                                    (reg, 'DATA_DIR', self.root),
-                                    (maintenance, 'DATA_DIR', self.root),
-                                    (trim, 'DATA_DIR', self.root),
-                                    (trim, 'VAULT_ROOT', self.vault),
-                                    (sync, 'VAULT_ROOT', self.vault)):
-            p = patch.object(target, attr, value)
-            p.start(); self.addCleanup(p.stop)
-        for p in (patch.object(store, 'connect', lambda *a, **k: _real_connect(self.root / 'kb.db')),
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.vault),
                   patch.object(trim, '_pipeline_busy', return_value='')):
             p.start(); self.addCleanup(p.stop)
 

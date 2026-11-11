@@ -2,9 +2,8 @@
 """一轮归类的结果对象。
 
 从 `taxonomy.py` 拆出来只因为那个文件又一次越过 700 行上限,而 `Verdicts` 是
-里面最独立的一块:纯值对象 + 三个收尾动作,不碰文件、不读 `CACHE_DIR`、没有
-被测试改写的模块变量(那种搬走之后 `T.CACHE_DIR = tmp` 只改到一份副本,理由
-同 `taxo_tables.py`)。`taxonomy` 原样再导出这个名字。
+里面最独立的一块:纯值对象 + 三个收尾动作,不碰文件、没有被测试改写的模块变量。
+`taxonomy` 原样再导出这个名字。
 """
 from __future__ import annotations
 

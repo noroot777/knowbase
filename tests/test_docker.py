@@ -65,23 +65,26 @@ class ContainerRuntimeTests(unittest.TestCase):
                    'KB_VIDEOS_ROOT': folder+'/videos'}
             code = '''
 import json,sys
-from pathlib import Path
+from types import SimpleNamespace
 from kb import config,pipeline_stages
 from scripts import gzh_projects_export as gzh,video_projects_export as video
 from scripts.wiki import wikilib
 sys.path.insert(0,'scripts/wiki')
 import taxonomy
-print(json.dumps([str(p) for p in [config.DATA_DIR,config.VAULT_ROOT,wikilib.DB,wikilib.VAULT,
-gzh.STATE_PATH,gzh.OUT_ROOT,video.STATE_PATH,video.OUT_ROOT,video.VIDEOS_ROOT,
-pipeline_stages.VIDEOS_DIR,taxonomy.CACHE_DIR]]))
+print(json.dumps({mount:[str(p) for p in paths] for mount,paths in {
+'data':[config.data_dir(),config.db_path(),gzh.state_path(),video.state_path(),
+        taxonomy.cache_path(SimpleNamespace(key='probe'))],
+'vault':[config.vault_root(),gzh.out_root_default(),video.out_root_default()],
+'videos':[config.videos_root()]}.items()}))
 '''
             result = subprocess.run([sys.executable, '-c', code], env=env, cwd=ROOT,
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stderr)
-            paths = json.loads(result.stdout)
-            self.assertTrue(all(p.startswith(folder+'/') for p in paths), paths)
-            self.assertEqual(paths[1], paths[3])
-            self.assertEqual(paths[8], paths[9])
+            # 每一条都要落在**它自己那个挂载点**底下:导出、wiki、管道问的是同一个
+            # `kb.config`,所以判据是「这条路径在哪个卷里」,不是两份副本相不相等。
+            for mount, paths in json.loads(result.stdout).items():
+                for p in paths:
+                    self.assertTrue((p+'/').startswith(f'{folder}/{mount}/'), (mount, p))
 
     def test_pipeline_child_uses_installed_python_without_runtime_resolution(self):
         # **打桩打在真去起子进程那个模块上**:`_run_export_script` 住在

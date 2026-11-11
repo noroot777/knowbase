@@ -3,11 +3,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
+import os
 import subprocess
 import sys
 import unittest
 
-from kb import llm, llm_presets
+from kb import config, llm, llm_presets
 from kb.web import favorites_api
 from tests import test_llm_presets
 
@@ -115,17 +116,15 @@ class ModelSettingsRevisionTests(unittest.TestCase):
     def test_revision_survives_a_fresh_process(self):
         self.assertEqual(self.api.post("/api/stages/preset", json={"preset": "claude"}).status_code, 200)
         code = """
-from pathlib import Path
 import sys
 from kb import llm, llm_presets
-llm._SECRETS_PATH = Path(sys.argv[1])
-llm.DATA_DIR = llm._SECRETS_PATH.parent
 try:
     llm_presets.apply('gpt', expected_revision=0)
 except llm.SettingsConflict:
     sys.exit(42)
 """
-        result = subprocess.run([sys.executable, "-c", code, str(self.secrets)],
+        result = subprocess.run([sys.executable, "-c", code],
+                                env=dict(os.environ, KB_DATA_DIR=str(config.data_dir())),
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 42, result.stderr)
         self.assertTrue(self.api.get("/api/stages").json()["presets"][0]["active"])

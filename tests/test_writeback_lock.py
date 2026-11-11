@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from kb import cli, embedder, extract, maintenance, pipeline_stages, scanner, store
+from kb import cli, config, embedder, extract, maintenance, pipeline_stages, scanner, store
 from kb.config import Source
 from kb.pipeline_state import _state
 
@@ -32,9 +32,8 @@ from feed_trim_fixture import ROOT, TrimFixture, trim  # noqa: E402
 class WritebackLockTests(TrimFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        for p in (patch.object(scanner, 'VAULT_ROOT', self.vault),
-                  patch.object(scanner, 'SOURCES',
-                               [Source(name='rss', root=self.vault / 'source' / 'rss')]),
+        for p in (config.sandbox(
+                      sources=[Source(name='rss', root=self.vault / 'source' / 'rss')]),
                   patch.object(embedder, 'embed_pending_chunks', lambda *a: 0)):
             p.start(); self.addCleanup(p.stop)
         self.stages = []
@@ -105,17 +104,14 @@ class WritebackLockTests(TrimFixture, unittest.TestCase):
                 return out
 
             try:
-                with patch.object(extract, 'VAULT_ROOT', self.vault), \
-                     patch.object(extract, 'extract_with_llm',
+                with patch.object(extract, 'extract_with_llm',
                                   lambda *a, **k: dict(self.EXTRACTED)), \
                      patch.object(Path, 'write_text', gated_write), \
                      patch.object(trim, '_backup',
                                   side_effect=backup_then_start_extract):
                     self.assertEqual(0, trim.cmd_run(self.args(source)))
-                    # **被 race 的那个线程要在打桩还生效的时候跑完**:它这时候
-                    # 才刚拿到锁,放到 with 外面等的话回写读的是**生产**
-                    # `VAULT_ROOT`,`_still_indexed` 当然说「这篇不在」——绿是绿了,
-                    # 可那和修没修对没关系(第 3 轮自查发现)。
+                    # 放行之后就地等被 race 的那个线程跑完:它这时候才刚拿到锁,
+                    # 剩下那一段(问这一篇还在不在、回写)仍在打桩之内。
                     release.set()
                     if future is not None:
                         future.result(timeout=20)
@@ -197,12 +193,7 @@ class WritebackLockTests(TrimFixture, unittest.TestCase):
                           self.entry(url=f'https://example.org/old-w{i}'))
                 self.seed_gzh(f'source/dr-gzh/w{i}.md')
                 seen = []
-                # VAULT_ROOT 也得指到 tmp:协调入口在锁内会先问一次「这一篇
-                # 还在吗」(`_still_indexed`),照生产 vault 问的话它说"不在"、
-                # 回写压根不会被调到 —— 摆出来的就是一个生产里不存在的状态
-                # (documents 行指着 VAULT_ROOT 下没有的文件)。
-                with patch.object(extract, 'VAULT_ROOT', self.vault), \
-                     patch.object(mwhere, model, lambda *a, **k: dict(self.JUDGED)
+                with patch.object(mwhere, model, lambda *a, **k: dict(self.JUDGED)
                                   if model == 'judge_promo' else dict(self.EXTRACTED)), \
                      patch.object(bwhere, back,
                                   lambda conn, *a, **kw: seen.append(conn.in_transaction)):
@@ -235,8 +226,7 @@ class WritebackLockTests(TrimFixture, unittest.TestCase):
             with real_lock(*a, **kw):
                 yield
 
-        with patch.object(extract, 'VAULT_ROOT', self.vault), \
-             patch.object(maintenance, 'maintenance_lock', watched):
+        with patch.object(maintenance, 'maintenance_lock', watched):
             extract.sync_promo_tag(conn, item['path'], 'hard')
         self.assertIn('in_txn', seen, '压根没去取锁')
         self.assertFalse(seen['in_txn'], '带着没提交的写事务去等维护锁了')
@@ -266,8 +256,7 @@ class WritebackLockTests(TrimFixture, unittest.TestCase):
             with real_lock(*a, **kw):
                 yield
 
-        with patch.object(extract, 'VAULT_ROOT', self.vault), \
-             patch.object(maintenance, 'maintenance_lock', watched):
+        with patch.object(maintenance, 'maintenance_lock', watched):
             extract.commit_extraction(conn, item['path'], dict(self.EXTRACTED),
                                       seen_input)
         self.assertIn('in_txn', seen, '压根没去取锁')
@@ -321,7 +310,6 @@ class WritebackLockTests(TrimFixture, unittest.TestCase):
 
             with patch.object(store, 'connect', impatient), \
                  patch.object(maintenance, 'maintenance_lock', watched), \
-                 patch.object(extract, 'VAULT_ROOT', self.vault), \
                  patch.object(pb, 'judge_promo', lambda *a, **k: dict(self.JUDGED)), \
                  patch.object(trim, '_backup',
                               side_effect=backup_then_start_backfill):
@@ -333,8 +321,8 @@ class WritebackLockTests(TrimFixture, unittest.TestCase):
                     # 冒上去:末态那条断言才是这条用例要给的证据,异常先把它顶掉
                     # 的话,注入旧版本看到的只是一个 ERROR。
                     out['trim'] = f'{type(e).__name__}: {e}'
-                # 补判这时候才刚拿到锁,它那次回写必须还在打桩里跑(理由同
-                # `a_writeback_racing_a_cleanup`)
+                # 补判这时候才刚拿到锁,就地等它跑完:它那次回写仍在打桩之内
+                # (同 `a_writeback_racing_a_cleanup`)
                 if future is not None:
                     out['backfill'] = future.result(timeout=30)
 

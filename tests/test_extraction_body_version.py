@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from kb import cli, config, extract, llm_stages, maintenance, store
+from kb import cli, extract, llm_stages, maintenance, store
 from kb.feeds import fulltext
 from kb.extract import StaleBody
 from tests.test_fulltext_extract_stale import OLD, StaleCase
@@ -41,14 +41,9 @@ class BodyVersionCase(StaleCase):
     """脚手架:`StaleCase` 那条已按壳导出+索引+提取的旧条目,外加真跑一轮 CLI 提取。"""
 
     def extract_cli(self, model):
-        """走真的 `cli.cmd_extract(--writeback)`,只把模型那一步换掉。
-
-        `store.connect()` 的默认参数在函数定义时就绑死了生产库,所以这里和被测
-        代码一样把它指到 tmp —— 别的一行不打桩。
-        """
-        real = store.connect
-        with patch.object(store, 'connect', lambda *a, **k: real(config.DB_PATH)), \
-                patch.object(llm_stages, 'stage_model', Mock(return_value='stub')), \
+        """走真的 `cli.cmd_extract(--writeback)`,只把模型那一步换掉 ——
+        别的一行不打桩。"""
+        with patch.object(llm_stages, 'stage_model', Mock(return_value='stub')), \
                 patch.object(extract, 'extract_with_llm', model):
             return cli.cmd_extract(SimpleNamespace(limit=100, writeback=True))
 
@@ -397,9 +392,7 @@ class ModelInputTests(BodyVersionCase):
                       ('卖代充值的号', rel))
             c.commit()
         model, seen = self.account_model()
-        real = store.connect
-        with patch.object(store, 'connect', lambda *a, **kw: real(config.DB_PATH)), \
-                patch.object(extract, 'extract_with_llm', model), \
+        with patch.object(extract, 'extract_with_llm', model), \
                 patch.object(llm_stages, 'stage_model', Mock(return_value='stub')), \
                 patch.object(ps, '_stage', Mock()), patch.object(ps, '_log', Mock()):
             ps._extract_pass('存量', ps._new_extract_stats())
@@ -526,16 +519,9 @@ class PipelineStageTests(StaleCase):
 
     @contextmanager
     def a_pipeline_round(self):
-        """真跑一轮管道提取:只打桩模型和展示,连接指到 tmp 那个 kb.db。
-
-        `store.connect` 的默认参数在函数定义时就绑死了生产路径,所以和
-        `reproduce.py` 一样显式把 `config.DB_PATH` 传进去 —— 不这么做
-        `_extract_pass` / `_extract_one` 会去连真库。
-        """
+        """真跑一轮管道提取:只打桩模型和展示,连的是 tmp 那个 kb.db。"""
         from kb import pipeline_stages as ps
-        real = store.connect
-        with patch.object(store, 'connect', lambda *a, **kw: real(config.DB_PATH)), \
-                patch.object(extract, 'extract_with_llm', lambda *a, **kw: dict(NEW)), \
+        with patch.object(extract, 'extract_with_llm', lambda *a, **kw: dict(NEW)), \
                 patch.object(llm_stages, 'stage_model', Mock(return_value='stub')), \
                 patch.object(ps, '_stage', Mock()), patch.object(ps, '_log', Mock()):
             yield

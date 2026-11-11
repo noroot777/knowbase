@@ -76,6 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from kb import config
 from kb.feeds import sync
 from kb.feeds.x_article import lead_text, needs_article
 from kb.feeds.x_article_links import _ARTICLE_LINK, _first, _target_closed
@@ -132,7 +133,7 @@ class MarkdownLinkBoundaryTests(FeedgrabRound):
         self.assertEqual(1, len(calls.urls), '那一次询问根本没发出去')
 
         sync.export('social')
-        mds = list(sync.VAULT_ROOT.rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         md = mds[0].read_text(encoding='utf-8')
         self.assertIn(FULL, md, '导出的 md 里只有三条链接,没有全文')
@@ -321,7 +322,7 @@ class ShareValueBracketTests(FeedgrabRound):
         self.assertEqual(1, len(calls.urls), '只该为自己那条地址问一次')
 
         sync.export('social')
-        mds = list(sync.VAULT_ROOT.rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         md = mds[0].read_text(encoding='utf-8')
         self.assertIn(self.SHARE, md, '导出的 md 里那条分享地址也缺了一截')

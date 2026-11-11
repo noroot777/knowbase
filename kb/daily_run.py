@@ -24,12 +24,13 @@ from datetime import datetime, timedelta
 from kb import daily
 from kb import pipeline_flow as flow
 from kb import run_trigger
-from kb.config import (DATA_DIR, ScheduleUnreadable, announce_config_issue,
+from kb import config
+from kb.config import (ScheduleUnreadable, announce_config_issue,
                        config_clock, config_day, config_flag, config_names, config_stamp,
                        derive_config, read_config_file, write_config_file)
 # 运行状态那一块搬去了 `kb.daily_state`(行数上限)。**连 `_lock` 一起导进来**:
 # 设置回写、定时账本、运行状态共用同一把锁,这里导的就是那一把。
-from kb.daily_state import (SETTLED, STATE_FILE, _halting, _load_last_run,
+from kb.daily_state import (SETTLED, state_file, _halting, _load_last_run,
                             _lock, _log, _save_last_run, _set, _state,
                             _sync_issues, fresh_round, get_state, is_running)
 from kb.daily_library import library_tail
@@ -39,7 +40,11 @@ from kb.daily_library import library_tail
 from kb.daily_sync import _sync_round, _sync_sources
 from kb.sched_ledger import Ledger
 
-SETTINGS_FILE = DATA_DIR / 'daily_report.json'
+
+def settings_file():
+    return config.data_dir() / 'daily_report.json'
+
+
 # 同步分两段:**抓取那一段按通道分(各通道同时跑),入库那一段不分**。
 # 只有 crawl / export 认 crawl_filter;`_run_index` 是全量扫 vault、`_run_extract`
 # 扫的是全库待提取队列,两个函数都不收通道参数,压根没有"只做这个通道那一份"的
@@ -113,7 +118,7 @@ def _raw_settings() -> dict:
     配置文件 chmod 000,两处界面都写「未启用」、来源说明断言「目前不会自动同步」,
     而恢复权限之后两条定时原样开着。没有这个文件(还没设置过)照旧是空 dict。
     """
-    d = read_config_file(SETTINGS_FILE, '日报定时设置')
+    d = read_config_file(settings_file(), '日报定时设置')
     return derive_config('日报定时设置', lambda: _settings_from(d))
 
 
@@ -177,7 +182,7 @@ def save_settings(enabled: bool, time_str: str, channels: list[str] | None = Non
                     'next_run': nxt.isoformat(timespec='minutes') if enabled else ''})
         # 原子替换:保存失败不许把上一份有效设置截成空文件(见
         # `kb.config.write_config_file`)。
-        write_config_file(SETTINGS_FILE, cur)
+        write_config_file(settings_file(), cur)
         return cur
 
 
@@ -206,7 +211,7 @@ def _write_settings(**changes) -> None:
             return
         cur.update(changes)
         try:
-            write_config_file(SETTINGS_FILE, cur)
+            write_config_file(settings_file(), cur)
         except OSError as e:
             # 这是定时自己的回写(last_fired / next_run / 失败计数),
             # 抛出去会把这一跳算成"出错",而"今天到此为止"
@@ -219,7 +224,7 @@ def _write_settings(**changes) -> None:
 # 日报定时这一轮的事实(起过没有、下一次最早什么时候、补了几次、今天到此为止没有)
 # 记在进程里,盘上那份配置只是副本 —— **四格都不许用"回写没成功"反过来证明它没发生**。
 # 为什么、以及只认盘上那份的三种事故形态,见 `kb.sched_ledger`。
-_book = Ledger(lambda: SETTINGS_FILE)      # 跟着 SETTINGS_FILE 走,换库作废
+_book = Ledger(settings_file)      # 跟着数据目录走,换库作废
 
 
 def _report_done(day: str) -> bool:

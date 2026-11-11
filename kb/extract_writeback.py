@@ -5,15 +5,13 @@
 `kb.extract_optin` / `kb.extract_promo`)。这里只有**碰 md 文件的那三件**:
 加一行 tag、摘一行 tag、刷 `documents.content_hash`。协调(取维护锁、确认
 这一篇还在、按判定对齐软广那行)仍在 `kb.extract.writeback_extraction`。
-
-**三个函数都在函数内 `from kb.extract import VAULT_ROOT`**,不在模块级把它
-绑成自己的全局:夹具一律打桩 `extract.VAULT_ROOT`(那是生产里唯一的那一份),
-绑成本模块的全局就等于在测试里读真实 vault。
 """
 import os
 import re
 import tempfile
 from pathlib import Path
+
+from kb import config
 
 
 def replace_md(full: Path, text: str) -> None:
@@ -65,9 +63,8 @@ def writeback_tags(doc_path: str, new_tags: list[str]) -> str | None:
     是别人的了(审查用独立子进程实测过,盖章盖在了外来编辑上)。口径见
     `kb.doc_rewrite.register_written`。
     """
-    from kb.extract import VAULT_ROOT
 
-    full = VAULT_ROOT / doc_path
+    full = config.vault_root() / doc_path
     text = full.read_text(encoding="utf-8")
     m = re.match(r"\A(---\n.*?\n---\n)", text, re.S)
     if not m:
@@ -109,9 +106,8 @@ def remove_writeback_tag(doc_path: str, tag: str) -> str | None:
     不在这里修,由回读确认兜住**:摘不掉就抛,留下待办、如实记一次没完成的
     交付,而不是返回一个「本来就没有」。
     """
-    from kb.extract import VAULT_ROOT
 
-    full = VAULT_ROOT / doc_path
+    full = config.vault_root() / doc_path
     text = full.read_text(encoding="utf-8")
     m = re.match(r"\A(---\n.*?\n---\n)", text, re.S)
     if not m:

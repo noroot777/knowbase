@@ -71,8 +71,8 @@ class OrderTests(HistoryCase):
         **不许默认它可信**。
         """
         at = '2026-10-14 16:08:29'
-        state._STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        state._STATE_FILE.write_text(json.dumps({
+        state._state_file().parent.mkdir(parents=True, exist_ok=True)
+        state._state_file().write_text(json.dumps({
             'run_id': 'run-old-a', 'finished_at': at, 'started_at': at,
             'stages': {name: {'status': 'error' if name == 'export' else 'ok',
                               'detail': '3 条翻译失败（服务返回 503）'}
@@ -340,8 +340,8 @@ class OrderTests(HistoryCase):
             'stages': {name: {'status': 'ok', 'detail': '完成'} for name in state.STAGES},
             'crawl_filter': {'channel': 'rss'}, 'log': ['新那一轮'],
         }
-        state._STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        state._STATE_FILE.write_text(json.dumps(old_round, ensure_ascii=False))
+        state._state_file().parent.mkdir(parents=True, exist_ok=True)
+        state._state_file().write_text(json.dumps(old_round, ensure_ascii=False))
         # 历史倒序:新那一轮在前,旧那一轮**还留着** —— 这就是位置证据
         state._history_file().write_text(
             json.dumps({'runs': [new_round, old_round]}, ensure_ascii=False))
@@ -381,11 +381,11 @@ class OrderTests(HistoryCase):
             self.run_round('run-b', 'ok', '已保存 95 条到知识库')
 
         # **时钟回拨**:B 后跑完,收尾时间却更早
-        saved = json.loads(state._STATE_FILE.read_text())
+        saved = json.loads(state._state_file().read_text())
         runs = json.loads(state._history_file().read_text())
         saved['finished_at'] = '2026-10-14 18:30:05'
         runs['runs'][0]['finished_at'] = '2026-10-14 18:30:00'
-        state._STATE_FILE.write_text(json.dumps(saved, ensure_ascii=False))
+        state._state_file().write_text(json.dumps(saved, ensure_ascii=False))
         state._history_file().write_text(json.dumps(runs, ensure_ascii=False))
         self.assertEqual('run-a', saved.get('run_id'), '摆局前提:状态文件记着 A')
         self.assertEqual(['run-b'], [r.get('run_id') for r in runs['runs']],
@@ -418,8 +418,8 @@ class OrderTests(HistoryCase):
             'export_filter': {'accounts': ['A']},
             'crawl_filter': {'channel': 'rss'}, 'log': ['旧那一轮'],
         }
-        state._STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        state._STATE_FILE.write_text(json.dumps(old_round, ensure_ascii=False))
+        state._state_file().parent.mkdir(parents=True, exist_ok=True)
+        state._state_file().write_text(json.dumps(old_round, ensure_ascii=False))
         state._history_file().write_text(json.dumps({'runs': [{
             'run_id': 'run-new', 'run_seq': 2, 'seq_gen': state._SEQ_GEN,
             'finished_at': at_new, 'started_at': '2026-10-14 18:25:00',
@@ -442,9 +442,9 @@ class OrderTests(HistoryCase):
         更新」,而它其实是旧的。**没出处就当没有凭据** —— 报「证明不了」、拦住重试,
         跑完一轮自己就好了。
         """
-        state._STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        state._state_file().parent.mkdir(parents=True, exist_ok=True)
         # 状态文件:序号大、时间**早**
-        state._STATE_FILE.write_text(json.dumps({
+        state._state_file().write_text(json.dumps({
             'run_id': 'run-old', 'run_seq': 7,
             'finished_at': '2026-10-14 09:00:00', 'started_at': '2026-10-14 08:50:00',
             # 带失败项:否则「上次运行没有失败项」那道先拒,这一局就验不到欠账那一闸

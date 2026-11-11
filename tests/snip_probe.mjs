@@ -2,7 +2,7 @@
 //
 // 这条曾经只在 `/doc/…` 阅读页上成立。日报正文、问答回答、订阅阅读器、图鉴条目
 // 各渲染一份正文,却都没有这个按钮;而前三者在 documents 表里没有行(日报写在
-// `daily/`,不在任何 `SOURCES.root` 底下;回答压根不是文件),所以这件事不是前端
+// `daily/`,不在任何 `config.sources()` 的 root 底下;回答压根不是文件),所以这件事不是前端
 // 加个按钮 —— `favorites.path` 原来是 `NOT NULL REFERENCES documents(path)`,
 // 没有 path 的片段一条都存不下去(见 docs/decisions/fav-snippets.md)。
 //

@@ -32,7 +32,7 @@ import catgraph_page as P  # noqa: E402
 import graph_data as G  # noqa: E402
 import taxonomy as T  # noqa: E402
 
-from kb.config import VAULT_ROOT  # noqa: E402
+from kb import config  # noqa: E402
 
 VIEWS = {
     "projects": {
@@ -315,7 +315,7 @@ def build_one(kind: str, groups: list[dict], *, use_llm: bool, max_new: int | No
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", choices=["projects", "skills", "all"], default="all")
-    ap.add_argument("--out-dir", default=str(VAULT_ROOT))
+    ap.add_argument("--out-dir", default=str(config.vault_root()))
     ap.add_argument("--no-llm", action="store_true", help="不判新增条目,只用已有归类缓存")
     ap.add_argument("--max-new", type=int, default=400,
                     help="本轮最多新判多少条(按热度排队);0 = 不限。"

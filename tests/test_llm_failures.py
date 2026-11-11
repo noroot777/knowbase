@@ -16,7 +16,7 @@ from unittest import mock
 import httpx
 from openai import OpenAI
 
-from kb import llm
+from kb import config, llm
 
 
 def chat_reply(text="译文", finish="stop"):
@@ -38,10 +38,12 @@ class FailureKindTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        secrets = Path(temporary.name) / "secrets.json"
+        box = config.sandbox(data_dir=Path(temporary.name))
+        box.start()
+        self.addCleanup(box.stop)
         self.conversion = True
-        secrets.write_text(json.dumps({"openai": {"key": "sk-test-not-real",
-                                                  "models": ["test-model"]}}), encoding="utf-8")
+        llm._secrets_path().write_text(json.dumps({"openai": {
+            "key": "sk-test-not-real", "models": ["test-model"]}}), encoding="utf-8")
         environment = {name: value for name, value in os.environ.items()
                        if name not in (*llm._ENV_KEY.values(), *llm._ENV_URL.values())}
         self.reply = lambda request: httpx.Response(200, json=chat_reply())
@@ -50,9 +52,7 @@ class FailureKindTests(unittest.TestCase):
                      http_client=httpx.Client(transport=httpx.MockTransport(
                          lambda request: self.reply(request))))
         self.addCleanup(sdk.close)
-        for p in (mock.patch.object(llm, "_SECRETS_PATH", secrets),
-                  mock.patch.object(llm, "DATA_DIR", secrets.parent),
-                  mock.patch.dict(os.environ, environment, clear=True),
+        for p in (mock.patch.dict(os.environ, environment, clear=True),
                   mock.patch.object(llm, "_clients", {}),
                   mock.patch.object(llm, "_openai", return_value=sdk),
                   mock.patch.object(llm, "openai_conversion_enabled",

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from kb import pipeline, pipeline_daybook as daybook
+from kb import config, pipeline, pipeline_daybook as daybook
 from kb import pipeline_results as results
 from kb import pipeline_persist as persist, pipeline_state as state
 
@@ -21,12 +21,12 @@ class HistoryCase(TestCase):
         self.saved = deepcopy(state._state)
         self.temp = TemporaryDirectory()
         self.dir = Path(self.temp.name)
-        self.file_patch = patch.object(state, '_STATE_FILE', self.dir / 'state.json')
-        self.file_patch.start()
+        self.box = config.sandbox(data_dir=self.dir)
+        self.box.start()
         self.reset()
 
     def tearDown(self):
-        self.file_patch.stop()
+        self.box.stop()
         self.temp.cleanup()
         state._state.clear()
         state._state.update(self.saved)
@@ -96,11 +96,11 @@ class HistoryCase(TestCase):
         会改掉这几局的前提(标记写不上就不是「跑过而没留下终态」了)。
         """
         from kb.pipeline_daybook import _book_file
-        return (state._STATE_FILE, state._history_file(), _book_file())
+        return (state._state_file(), state._history_file(), _book_file())
 
     def only_state_write_fails(self):
         """状态文件写不上、另两份写得上 —— 磁盘上最新那一轮**只在历史里**。"""
-        return self._write_fails_on(lambda path: path == state._STATE_FILE)
+        return self._write_fails_on(lambda path: path == state._state_file())
 
     def only_history_write_fails(self):
         """历史写不上、状态写得上 —— 那一轮**不在历史里**(位置证据就此缺失)。"""
@@ -193,6 +193,6 @@ class HistoryCase(TestCase):
         return run
 
     def _put(self, saved, runs):
-        state._STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        state._STATE_FILE.write_text(json.dumps(saved, ensure_ascii=False))
+        state._state_file().parent.mkdir(parents=True, exist_ok=True)
+        state._state_file().write_text(json.dumps(saved, ensure_ascii=False))
         state._history_file().write_text(json.dumps({'runs': runs}, ensure_ascii=False))

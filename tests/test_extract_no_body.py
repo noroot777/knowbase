@@ -29,14 +29,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kb import cli, extract, maintenance, pipeline_retry, pipeline_stages, scanner, store
+from kb import cli, config, extract, pipeline_retry, pipeline_stages, scanner, store
 from kb.chunker import split_chunks
 from kb.config import Source
 from tests.headless import probe_env, requires_headless, run_probe
 
 _PROBE = Path(__file__).resolve().parent / "pipe_pending_probe.mjs"
-
-_real_connect = store.connect
 
 IMG_ONLY = "![](assets/poster.jpg)\n"          # 整篇一张长海报图
 STUB = "\n   \n"                                 # 抓取失败留下的壳
@@ -81,17 +79,9 @@ class NoBodyBase:
         self.vault = self.root / "vault"
         self.src = self.vault / "source" / "dr-gzh"
         self.src.mkdir(parents=True)
-        for target, attr, value in (
-                (scanner, "VAULT_ROOT", self.vault),
-                (extract, "VAULT_ROOT", self.vault),
-                (maintenance, "DATA_DIR", self.root),   # 别去 flock 生产那把锁
-                (scanner, "SOURCES", [Source(name="dr-gzh", root=self.src)]),
-                (extract, "SOURCES", [Source(name="dr-gzh", root=self.src)])):
-            p = patch.object(target, attr, value)
-            p.start(); self.addCleanup(p.stop)
-        p = patch.object(store, "connect",
-                         lambda *a, **k: _real_connect(self.root / "kb.db"))
-        p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.vault,
+                             sources=[Source(name="dr-gzh", root=self.src)])
+        box.start(); self.addCleanup(box.stop)
         self.stages = []
         p = patch.object(pipeline_stages, "_stage",
                          side_effect=lambda *a, **k: self.stages.append((a, k)))
@@ -383,8 +373,7 @@ class GraphFooterTests(NoBodyBase, unittest.TestCase):
         wikilib = _wikilib()
         path = self.write("wiki-stub", STUB)
         universe = SimpleNamespace(doc_ents={}, topic_docs={})
-        with patch.object(wikilib, "VAULT", self.vault):
-            decorated = wikilib.linkify_doc(universe, path)
+        decorated = wikilib.linkify_doc(universe, path)
         self.assertIn(wikilib.GRAPH_MARK, decorated, "前提:空壳也被加了尾区")
         (self.vault / path).write_text(decorated, encoding="utf-8")
         self.index()
@@ -479,9 +468,7 @@ class CliExtractTests(NoBodyBase, unittest.TestCase):
         import argparse
         self.write("poster", IMG_ONLY)
         self.index()
-        with patch.object(extract, "extract_with_llm", self.fake_llm), \
-                patch.object(cli.store, "connect",
-                             lambda *a, **k: _real_connect(self.root / "kb.db")):
+        with patch.object(extract, "extract_with_llm", self.fake_llm):
             cli.cmd_extract(argparse.Namespace(limit=0, writeback=False))
         self.assertEqual([], self.pending())
         self.assertEqual([], self.llm_calls)

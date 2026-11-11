@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """各阶段模型分配(kb.llm_stages)的回归测试。
 
-不打网络、不碰真 key:把 secrets 文件指到 tmp、把环境变量清干净,只验解析规则。
+不打网络、不碰真 key:把数据目录(secrets 文件在里面)指到 tmp、把环境变量清干净,只验解析规则。
 
 钉住的几条:
 1. **没配 = 行为不变**。这套设置加进来之前,提取/gate/拆条目/wiki 的模型是各
@@ -30,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb import llm, llm_stages  # noqa: E402
+from kb import config, llm, llm_stages  # noqa: E402
 
 # 这些环境变量会压过文件配置,测试期间一律清空
 _ENV_VARS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_BASE_URL",
@@ -41,14 +41,14 @@ _BOTH = "shared-model-x"
 
 
 class _Sandbox(unittest.TestCase):
-    """把 secrets 文件指到 tmp、环境变量清干净的公共夹具(本身不含用例)。"""
+    """把数据目录(secrets 文件在里面)指到 tmp、环境变量清干净的公共夹具(本身不含用例)。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self._orig_path = llm._SECRETS_PATH
-        llm._SECRETS_PATH = Path(self.tmp.name) / "secrets.json"
-        self.addCleanup(lambda: setattr(llm, "_SECRETS_PATH", self._orig_path))
+        box = config.sandbox(data_dir=self.tmp.name)
+        box.start()
+        self.addCleanup(box.stop)
         for k in _ENV_VARS:
             if k in os.environ:
                 v = os.environ.pop(k)
@@ -60,11 +60,11 @@ class _Sandbox(unittest.TestCase):
         })
 
     def write(self, data: dict) -> None:
-        llm._SECRETS_PATH.write_text(json.dumps(data), encoding="utf-8")
+        llm._secrets_path().write_text(json.dumps(data), encoding="utf-8")
         llm._clients.clear()
 
     def read(self) -> dict:
-        return json.loads(llm._SECRETS_PATH.read_text(encoding="utf-8"))
+        return json.loads(llm._secrets_path().read_text(encoding="utf-8"))
 
 
 class StageTests(_Sandbox):
@@ -331,11 +331,11 @@ class ConcurrentWriteTests(_Sandbox):
     # 写盘是 tmp + rename:并发读者永远读到完整的一份,不会撞上截断了一半的文件
     def test_write_is_atomic_and_private(self):
         llm_stages.set_stage("wiki", "openai", "gpt-5.5")
-        self.assertEqual(llm._SECRETS_PATH.stat().st_mode & 0o777, 0o600)
-        leftovers = [p.name for p in llm._SECRETS_PATH.parent.iterdir()
+        self.assertEqual(llm._secrets_path().stat().st_mode & 0o777, 0o600)
+        leftovers = [p.name for p in llm._secrets_path().parent.iterdir()
                      if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
-        json.loads(llm._SECRETS_PATH.read_text(encoding="utf-8"))   # 始终是完整 JSON
+        json.loads(llm._secrets_path().read_text(encoding="utf-8"))   # 始终是完整 JSON
 
 
 # 子进程里干的活:等主进程发令 → 存一个阶段。读盘被拖慢,把「读完到写回」的
@@ -346,17 +346,16 @@ import os, sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from kb import llm, llm_stages
-llm._SECRETS_PATH = Path(sys.argv[2])
 _real = llm._file_secrets
 def _slow():
     d = _real()
     time.sleep(0.4)
     return d
 llm._file_secrets = _slow
-Path(sys.argv[3]).write_text("1")          # 告诉主进程:我已就位(还没进临界区)
-while not os.path.exists(sys.argv[4]):     # 等发令,让几个子进程几乎同时开抢
+Path(sys.argv[2]).write_text("1")          # 告诉主进程:我已就位(还没进临界区)
+while not os.path.exists(sys.argv[3]):     # 等发令,让几个子进程几乎同时开抢
     time.sleep(0.005)
-llm_stages.set_stage(sys.argv[5], sys.argv[6], sys.argv[7])
+llm_stages.set_stage(sys.argv[4], sys.argv[5], sys.argv[6])
 """
 
 
@@ -370,18 +369,19 @@ class CrossProcessWriteTests(_Sandbox):
 
     def test_separate_processes_dont_clobber(self):
         repo = str(Path(__file__).resolve().parent.parent)
-        secrets = str(llm._SECRETS_PATH)
         go = Path(self.tmp.name) / "go"
         jobs = [("extract", "openai", "gpt-5.5"),
                 ("gate", "anthropic", "claude-haiku-4-5"),
                 ("wiki", "openai", "gpt-5.6-luna")]
+        # 子进程和这边改同一份 secrets.json:数据目录经环境变量交过去
         env = {k: v for k, v in os.environ.items() if k not in _ENV_VARS}
+        env["KB_DATA_DIR"] = self.tmp.name
         procs, readies = [], []
         for i, (key, prov, model) in enumerate(jobs):
             ready = Path(self.tmp.name) / f"ready-{i}"
             readies.append(ready)
             procs.append(subprocess.Popen(
-                [sys.executable, "-c", _CHILD, repo, secrets, str(ready), str(go),
+                [sys.executable, "-c", _CHILD, repo, str(ready), str(go),
                  key, prov, model],
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         self.addCleanup(lambda: [p.kill() for p in procs if p.poll() is None])

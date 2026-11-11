@@ -18,6 +18,7 @@ md 里还挂着 flag,而这一篇按 `promo_level <> ''` 从此掉出所有默�
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import unittest
@@ -31,32 +32,39 @@ from kb import extract, scanner, store                        # noqa: E402
 from tests.promo_delivery_fixture import OLD_BODY, PATH, _Vault   # noqa: E402
 
 # 子进程:跑一次真实交付,在「判定已提交、md 那行还没写」那一瞬间给自己 -9。
+# 数据目录和 vault 由父进程经环境变量给(`_child`)。
 # 注入点挑 `sync_promo_tag` 是因为它就是回写那一步的入口 —— 判定此刻已经
 # commit 过了(`commit_promo` 的事务在它之前收尾),md 一个字都还没动。
 _KILL_CHILD = r'''
 import os, signal, sys
 sys.path.insert(0, {root!r})
 sys.path.insert(0, {root!r} + "/scripts")
-from pathlib import Path
 from unittest import mock
-from kb import extract, extract_promo, maintenance, store
+from kb import extract, extract_promo, store
 
-root = Path({tmp!r})
-with mock.patch.object(extract, "VAULT_ROOT", root / "vault"), \
-     mock.patch.object(maintenance, "DATA_DIR", root):
-    conn = store.connect(root / "kb.db")
-    seen = extract.model_input(conn, {path!r})
+conn = store.connect()
+seen = extract.model_input(conn, {path!r})
 
-    def die(*a, **kw):
-        sys.stdout.write("about-to-write-md\n")
-        sys.stdout.flush()
-        os.kill(os.getpid(), signal.SIGKILL)
+def die(*a, **kw):
+    sys.stdout.write("about-to-write-md\n")
+    sys.stdout.flush()
+    os.kill(os.getpid(), signal.SIGKILL)
 
-    with mock.patch.object(extract_promo, "sync_promo_tag", die):
-        extract_promo.commit_promo(conn, {path!r},
-                                   {{"level": "none", "reason": "正常资讯"}},
-                                   seen["version"], seen["seen"])
+with mock.patch.object(extract_promo, "sync_promo_tag", die):
+    extract_promo.commit_promo(conn, {path!r},
+                               {{"level": "none", "reason": "正常资讯"}},
+                               seen["version"], seen["seen"])
 '''
+
+
+def _child(case, template):
+    """在另一个真进程里跑 `template`,它看到的数据目录和 vault 就是这条用例的。"""
+    root = Path(__file__).resolve().parent.parent
+    code = template.format(root=str(root), path=PATH)
+    env = {**os.environ, "KB_DATA_DIR": str(case.root),
+           "KB_VAULT_ROOT": str(case.vault)}
+    return subprocess.run([sys.executable, "-c", code], env=env,
+                          capture_output=True, text=True, timeout=120)
 
 
 class KilledMidDeliveryTest(_Vault):
@@ -64,10 +72,7 @@ class KilledMidDeliveryTest(_Vault):
 
     def _deliver_then_die(self):
         """真起一个子进程交付,让它在写 md 之前被 -9。返回它的 CompletedProcess。"""
-        root = Path(__file__).resolve().parent.parent
-        code = _KILL_CHILD.format(root=str(root), tmp=str(self.root), path=PATH)
-        return subprocess.run([sys.executable, "-c", code],
-                              capture_output=True, text=True, timeout=120)
+        return _child(self, _KILL_CHILD)
 
     def test_a_killed_process_leaves_a_repairable_todo(self):
         """-9 之后:判定在库里、md 那行还挂着、**待办也在**,sync-tags 修得回来。
@@ -121,25 +126,21 @@ _KILL_EXTRACT_CHILD = r'''
 import os, signal, sys
 sys.path.insert(0, {root!r})
 sys.path.insert(0, {root!r} + "/scripts")
-from pathlib import Path
 from unittest import mock
-from kb import extract, maintenance, store
+from kb import extract, store
 
-root = Path({tmp!r})
-with mock.patch.object(extract, "VAULT_ROOT", root / "vault"), \
-     mock.patch.object(maintenance, "DATA_DIR", root):
-    conn = store.connect(root / "kb.db")
-    seen = extract.model_input(conn, {path!r})
-    data = {{"entities": [], "topics": [], "summary": "s",
-            "promo": {{"level": "none", "reason": "正常资讯"}}}}
+conn = store.connect()
+seen = extract.model_input(conn, {path!r})
+data = {{"entities": [], "topics": [], "summary": "s",
+        "promo": {{"level": "none", "reason": "正常资讯"}}}}
 
-    def die(*a, **kw):
-        sys.stdout.write("about-to-write-md\n")
-        sys.stdout.flush()
-        os.kill(os.getpid(), signal.SIGKILL)
+def die(*a, **kw):
+    sys.stdout.write("about-to-write-md\n")
+    sys.stdout.flush()
+    os.kill(os.getpid(), signal.SIGKILL)
 
-    with mock.patch.object(extract, "writeback_extraction", die):
-        extract.commit_extraction(conn, {path!r}, data, seen["seen"])
+with mock.patch.object(extract, "writeback_extraction", die):
+    extract.commit_extraction(conn, {path!r}, data, seen["seen"])
 '''
 
 
@@ -155,11 +156,7 @@ class KilledMidExtractionTest(_Vault):
         self.seed("hard", OLD_BODY, flagged=True)
         self.conn.commit()
         self.conn.close()
-        root = Path(__file__).resolve().parent.parent
-        code = _KILL_EXTRACT_CHILD.format(root=str(root), tmp=str(self.root),
-                                          path=PATH)
-        proc = subprocess.run([sys.executable, "-c", code],
-                              capture_output=True, text=True, timeout=120)
+        proc = _child(self, _KILL_EXTRACT_CHILD)
         self.conn = store.connect(self.db)
         self.assertIn("about-to-write-md", proc.stdout,
                       f"子进程没跑到注入点:{proc.stderr[-800:]}")
@@ -248,10 +245,8 @@ class ReusedVerdictTest(_Vault):
                            encoding="utf-8")
         from kb.chunker import split_chunks
         from kb.config import Source
-        from unittest import mock as _m
-        with _m.patch.object(scanner, "VAULT_ROOT", self.vault):
-            doc = scanner._doc_from_file(
-                self.md, Source(name="dr-gzh", root=self.vault / "source/dr-gzh"))
+        doc = scanner._doc_from_file(
+            self.md, Source(name="dr-gzh", root=self.vault / "source/dr-gzh"))
         store.upsert_document(self.conn, doc, split_chunks(doc.body), "fresh")
         self.conn.execute("DELETE FROM doc_tags WHERE path=? AND tag=?",
                           (PATH, extract.PROMO_TAG))

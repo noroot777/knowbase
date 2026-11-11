@@ -1,7 +1,6 @@
 import time
 from unittest.mock import patch
 
-from kb import config
 from kb.collectors import FetchScope
 from kb.feeds import exclusion, registry as reg
 from kb.youtube import collector, discovery, media, notes, products, ranking, storage
@@ -18,9 +17,7 @@ class YouTubeExclusions(YouTubeFixture):
 
     def remove(self, entry=None):
         entry = entry or self.entry_value
-        with patch.object(config, 'DB_PATH', self.root / 'kb.db'), \
-                patch.object(config, 'VAULT_ROOT', self.root / 'vault'):
-            exclusion.drop_item('youtube', {'id': reg.item_key('youtube', entry['url']), 'link': entry['url']})
+        exclusion.drop_item('youtube', {'id': reg.item_key('youtube', entry['url']), 'link': entry['url']})
 
     def collect(self, force=False, probe_action=None, obtain_action=None):
         with patch.object(discovery, 'fetch', return_value=[self.entry_value]), \

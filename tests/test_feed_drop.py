@@ -25,11 +25,6 @@ class FeedDropTests(FullTextCase):
         self.saved_state = deepcopy(pipeline_state._state)
         self.addCleanup(lambda: pipeline_state._state.update(self.saved_state))
         pipeline_state._state.update(running=False, stop_requested=False)
-        for replacement in (
-                patch.object(config, 'VAULT_ROOT', self.root / 'vault'),
-                patch.object(pipeline_state, '_STATE_FILE', self.root / 'pipeline.json')):
-            replacement.start()
-            self.addCleanup(replacement.stop)
         self.collector = FeedCollector('rss')
 
     def ref(self, key):
@@ -187,7 +182,7 @@ class FeedDropTests(FullTextCase):
 
     def test_exported_markdown_and_search_data_are_removed_together(self):
         key, relative = self.export_item()
-        conn = store.connect(config.DB_PATH)
+        conn = store.connect(config.db_path())
         try:
             conn.execute('INSERT INTO documents(path,source,title) VALUES(?,?,?)',
                          (relative, 'rss', '原文'))
@@ -206,8 +201,8 @@ class FeedDropTests(FullTextCase):
         finally:
             conn.close()
         self.collector.drop_item(self.ref(key))
-        self.assertFalse((config.VAULT_ROOT / relative).exists())
-        conn = store.connect(config.DB_PATH)
+        self.assertFalse((config.vault_root() / relative).exists())
+        conn = store.connect(config.db_path())
         try:
             for table in ('documents', 'doc_tags', 'chunks', 'chunks_fts', 'chunk_vec'):
                 self.assertEqual(0, conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], table)
@@ -226,9 +221,9 @@ class FeedDropTests(FullTextCase):
             with self.assertRaisesRegex(CollectorError, '已永久排除.*请重试'):
                 self.collector.drop_item(ref)
         self.assert_excluded(key)
-        self.assertTrue((config.VAULT_ROOT / relative).exists())
+        self.assertTrue((config.vault_root() / relative).exists())
         self.collector.drop_item(ref)
-        self.assertFalse((config.VAULT_ROOT / relative).exists())
+        self.assertFalse((config.vault_root() / relative).exists())
 
     def test_a_path_outside_the_source_is_refused_before_any_deletion(self):
         key = self.put()
@@ -245,7 +240,7 @@ class FeedDropTests(FullTextCase):
     def test_a_source_directory_symlink_cannot_redirect_deletion_outside_the_vault(self):
         key = self.put()
         ref = self.ref(key)
-        parent = config.VAULT_ROOT / 'source'
+        parent = config.vault_root() / 'source'
         parent.mkdir(parents=True)
         outside = self.root / 'outside'
         outside.mkdir()
@@ -260,7 +255,7 @@ class FeedDropTests(FullTextCase):
 
     def test_existing_databases_get_an_additive_exclusion_migration(self):
         key = self.put()
-        with sqlite3.connect(reg.DB_PATH) as conn:
+        with sqlite3.connect(reg.db_path()) as conn:
             conn.execute('DROP TRIGGER feed_items_excluded_insert')
             conn.execute('DROP TABLE feed_item_exclusions')
         self.assertTrue(self.exists(key))
@@ -310,7 +305,7 @@ class FeedDropTests(FullTextCase):
         self.assertEqual([], failures)
         self.assertTrue(removed.is_set())
         self.assert_excluded(key)
-        self.assertEqual([], list((config.VAULT_ROOT / 'source/rss').glob('*.md')))
+        self.assertEqual([], list((config.vault_root() / 'source/rss').glob('*.md')))
 
     def test_the_real_endpoint_records_exclusion_only_after_removal(self):
         key = self.put()
@@ -324,7 +319,7 @@ class FeedDropTests(FullTextCase):
         history = {'stages': {'export': {'failures': [report]}}}
         pipeline_failures.strip(history)
         self.assertEqual([], history['stages']['export']['failures'])
-        saved = json.loads((self.root / 'pipeline_dropped.json').read_text(encoding='utf-8'))
+        saved = json.loads(pipeline_failures._file().read_text(encoding='utf-8'))
         self.assertIn('rss:' + key, saved['dropped'])
 
     def test_cleanup_refusal_keeps_the_history_action_available_for_retry(self):
@@ -340,7 +335,7 @@ class FeedDropTests(FullTextCase):
             self.assertEqual(set(), pipeline_failures.dropped_keys())
             response = client.post('/api/pipeline/failures/drop', json=ref)
         self.assertEqual(200, response.status_code, response.text)
-        self.assertFalse((config.VAULT_ROOT / relative).exists())
+        self.assertFalse((config.vault_root() / relative).exists())
 
 
 @requires_headless

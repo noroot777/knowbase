@@ -33,6 +33,7 @@ sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 
 import build_catgraph as B  # noqa: E402
 import taxonomy as T  # noqa: E402
+from kb import config  # noqa: E402
 
 from tests.headless import probe_env, requires_headless, run_probe  # noqa: E402
 from tests.test_catgraph import _group  # noqa: E402
@@ -58,8 +59,7 @@ class RelatedJumpTest(unittest.TestCase):
         # unittest 都**不调** tearDownClass(只跑 doClassCleanups),那份库会留在盘上。
         cls.addClassCleanup(cls.tmp.cleanup)
         root = Path(cls.tmp.name)
-        old_cache = T.CACHE_DIR
-        T.CACHE_DIR = root / "data"
+        box = config.sandbox(data_dir=root / "data").start()
         out_dir = root / "vault"
         out_dir.mkdir()
 
@@ -87,7 +87,7 @@ class RelatedJumpTest(unittest.TestCase):
             ], use_llm=True, max_new=None, model="stub", workers=1, out_dir=out_dir)
         finally:
             T._llm = old_llm
-            T.CACHE_DIR = old_cache
+            box.stop()
         cls.page = out_dir / B.VIEWS["projects"]["out"]
         cls.probed = cls._probe(["search", "win", "heat", "repo", "none",
                                  "q+win", "q+heat", "q+repo", "enter", "ime"])

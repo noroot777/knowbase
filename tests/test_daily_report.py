@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import daily, daily_carry, daily_run, llm, llm_stages, store
+from kb import config, daily, daily_run, llm, llm_stages, store
 from kb.scanner import parse_frontmatter
 from kb.web import daily_api
 
@@ -51,17 +51,11 @@ class DailyReportTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.db = self.root / 'kb.db'
-        connect = store.connect
-        self.conn = connect(self.db)
-        self.addCleanup(self.conn.close)
-        for p in (patch.object(daily, 'VAULT_ROOT', self.root / 'vault'),
-                  patch.object(store, 'connect', lambda *a, **k: connect(self.db)),
-                  patch.object(llm_stages, 'stage_model', Mock(return_value=MODEL)),
-                  # 不指的话落盘/删除那把锁会去 flock **生产** data/ 下的
-                  # lockfile(同 maintenance 那条)。
-                  patch.object(daily_carry, 'DATA_DIR', self.root)):
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.root / 'vault'),
+                  patch.object(llm_stages, 'stage_model', Mock(return_value=MODEL))):
             p.start(); self.addCleanup(p.stop)
+        self.conn = store.connect()
+        self.addCleanup(self.conn.close)
         self.chat = Mock(return_value='## 今日要点\n\n- **有事发生**:说明 [1]')
         p = patch.object(llm, 'chat', self.chat)
         p.start(); self.addCleanup(p.stop)
@@ -345,13 +339,13 @@ class DailyScheduleTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / 'daily_report.json'
-        for p in (patch.object(daily_run, 'SETTINGS_FILE', self.path),
+        for p in (config.sandbox(data_dir=temp.name),
                   patch.object(daily_run, '_channel_labels',
                                lambda: {'wechat_local': '公众号', 'rss': 'RSS'}),
                   patch.object(daily_run, 'default_channels',
                                lambda: ['wechat_local', 'rss'])):
             p.start(); self.addCleanup(p.stop)
+        self.path = daily_run.settings_file()
         self.clock = Mock(wraps=datetime)
         self.clock.now.return_value = datetime(2026, 9, 28, 16, 42)
         p = patch.object(daily_run, 'datetime', self.clock)

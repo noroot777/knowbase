@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 from urllib.parse import quote
 
 
@@ -45,13 +44,14 @@ class ReaderPageIdentityTests(unittest.TestCase):
         self.assertNotIn("dataset.readerPath =", pages._DOC_LINKS_JS)
 
     def test_raw_file_identity_is_declared_for_get_and_head(self):
+        from kb import config
         from kb.web import pages
 
         path = '中文&"<raw>.txt'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / path).write_text("raw file", encoding="utf-8")
-            with patch.object(pages, "VAULT_ROOT", root):
+            with config.sandbox(vault_root=root):
                 response = pages.doc_page(path)
         self.assertEqual(quote(path, safe=""), response.headers["X-KB-Reader-Path"])
         methods = set().union(*(route.methods for route in pages.router.routes

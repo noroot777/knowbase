@@ -351,7 +351,7 @@ def x_channel_login(kind: str, body: XChannelAction | None = None):
                                  f'并点「保存设置」，再打开登录窗口。')
     from kb.feeds import x_browser
     try:
-        detail = x_browser.open_login_window(str(x_channels.BROWSER_PROFILE),
+        detail = x_browser.open_login_window(str(x_channels.browser_profile()),
                                              settings.get('x_chrome_path', ''))
     except Exception as e:                                # noqa: BLE001 - 成品文案
         raise HTTPException(400, str(e)) from None
@@ -382,7 +382,7 @@ def x_channel_import_login(kind: str, body: XChannelAction | None = None):
                                  f'那一档的登录态。先把取法改成它并点「保存设置」，'
                                  f'再回来导入。')
     ok, detail = x_login_import.import_login_state(
-        str(x_channels.BROWSER_PROFILE), settings.get('x_chrome_path', ''))
+        str(x_channels.browser_profile()), settings.get('x_chrome_path', ''))
     # `login_state` 一起回去:面板上那行「上次什么时候导的」要跟着这一次更新,
     # 否则用户得把整页重新打开一次才看得见自己刚做的事。
     # **就绪判断也一起重算。** 导入之前那一档多半是「还没登录过 X」,而这一下正是

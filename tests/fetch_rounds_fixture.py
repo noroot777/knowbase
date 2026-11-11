@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """抓取账本那一族用例共用的夹具:临时数据目录 + 临时 vault + 一个假采集器。
 
-`_Base` 把 `fetch_rounds.DATA_DIR`、`config.VAULT_ROOT`、`config.SOURCES` 全指到临时
-目录,并且每条用例前后都把模块级的那两份内存状态收干净(`_late` 没登记上的不物化
-轮次、`_gaps` 缺过一笔的轮次)—— 不收的话一条写失败用例会把后面每一条都拖成
-「不可确认」。**只 `.clear()`,不换成新对象**:模块里别处攥着的就是这两个对象本身。
+`_Base` 用 `config.sandbox` 把数据目录、vault 和来源清单全指到临时目录,并且每条
+用例前后都把模块级的那两份内存状态收干净(`_late` 没登记上的不物化轮次、`_gaps`
+缺过一笔的轮次)—— 不收的话一条写失败用例会把后面每一条都拖成「不可确认」。
+**只 `.clear()`,不换成新对象**:模块里别处攥着的就是这两个对象本身。
 
 它还带着故障模型要用的几样小工具:直接读库核对(`rows`)、让账本这一刻连不上
 (`ledger_down`)、把库文件写坏(`break_book`)、摆一份旧账本(`legacy`)、把「此刻」
@@ -42,9 +42,8 @@ sys.path.insert(0, {repo!r})
 from kb import config, fetch_rounds
 from kb.collectors import Fetched
 root = Path({root!r})
-fetch_rounds.DATA_DIR = root
-config.VAULT_ROOT = root / 'vault'
-config.SOURCES = [config.Source(name='rss', root=config.VAULT_ROOT / 'source' / 'rss')]
+config.sandbox(data_dir=root, vault_root=root / 'vault', sources=[
+    config.Source(name='rss', root=root / 'vault' / 'source' / 'rss')]).start()
 T = datetime.fromisoformat
 '''
 
@@ -72,10 +71,9 @@ class _Base(unittest.TestCase):
         self.vault = self.root / 'vault'
         self.forget()
         self.addCleanup(self.forget)
-        for p in (patch.object(fetch_rounds, 'DATA_DIR', self.root),
-                  patch.object(config, 'VAULT_ROOT', self.vault),
-                  patch.object(config, 'SOURCES', self._sources())):
-            p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.vault,
+                             sources=self._sources())
+        box.start(); self.addCleanup(box.stop)
 
     def _sources(self):
         """一棵正常树 + 一棵衍生树 + 一棵停用树 + 一个 skip_dirs。"""

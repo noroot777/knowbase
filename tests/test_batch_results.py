@@ -181,7 +181,7 @@ class DailyBatchResultTests(RoundStore):
         finish_round(['index', 'extract'], None, batch, run_id='run-2',
                      started='2026-10-14 09:30:00')
         # **只读磁盘**:日报那一句收尾还没跑到,进程就是在这一刻没的
-        on_disk = json.loads(ps._STATE_FILE.read_text(encoding='utf-8'))
+        on_disk = json.loads(ps._state_file().read_text(encoding='utf-8'))
         self.assertEqual('error', on_disk['stages']['crawl']['status'])
         self.assertEqual(['某订阅'],
                          [f['title'] for f in on_disk['stages']['crawl']['failures']])
@@ -302,7 +302,7 @@ class DailyBatchResultTests(RoundStore):
         from kb import pipeline
         finish_round(['crawl'], {'channel': 'rss'}, run_id='run-good',
                      results={'crawl': {'status': 'error', 'detail': '失败 1 个'}})
-        good = ps._STATE_FILE.read_text(encoding='utf-8')
+        good = ps._state_file().read_text(encoding='utf-8')
         real = Path.write_bytes
 
         def half(self_path, data, *a, **kw):
@@ -311,7 +311,7 @@ class DailyBatchResultTests(RoundStore):
 
         with patch.object(Path, 'write_bytes', half):
             finish_round(['index'], None, run_id='run-cut')
-        self.assertEqual(good, ps._STATE_FILE.read_text(encoding='utf-8'),
+        self.assertEqual(good, ps._state_file().read_text(encoding='utf-8'),
                          '旧那份被半截写坏了')
         self.fresh_process()
         self.assertEqual('run-good', pipeline.load_last_run()['run_id'])
@@ -420,7 +420,7 @@ class DailyBatchResultTests(RoundStore):
                      results={'crawl': {
                          'status': 'error', 'detail': '失败 1 个',
                          'failures': [{'title': '某订阅', 'reason': '连不上'}]}})
-        kept = ps._STATE_FILE.read_text(encoding='utf-8')
+        kept = ps._state_file().read_text(encoding='utf-8')
         real = Path.write_bytes
 
         def half(self_path, data, *a, **kw):
@@ -430,7 +430,7 @@ class DailyBatchResultTests(RoundStore):
         with patch.object(Path, 'write_bytes', half):
             finish_round(['index', 'extract'], None, batch, run_id='run-2',
                          started='2026-10-14 09:30:00')
-        self.assertEqual(kept, ps._STATE_FILE.read_text(encoding='utf-8'),
+        self.assertEqual(kept, ps._state_file().read_text(encoding='utf-8'),
                          '上一轮那份汇总被半截写坏了')
         self.fresh_process()
         last = pipeline.load_last_run()
@@ -495,7 +495,7 @@ class DailyBatchResultTests(RoundStore):
         self.addCleanup(pb.close_batch)
         finish_round(['crawl', 'export'], {'channel': 'rss'}, batch, run_id='run-1',
                      results={'crawl': {'status': 'error', 'detail': '失败 10 个'}})
-        ps._STATE_FILE.write_text('{"run_id": "run-', encoding='utf-8')
+        ps._state_file().write_text('{"run_id": "run-', encoding='utf-8')
         with patch.object(pb, '_last_settled', ''), \
              patch.object(pb, '_last_settled_file', None):
             finish_round(['index', 'extract'], None, batch, run_id='run-2',
@@ -515,7 +515,7 @@ class DailyBatchResultTests(RoundStore):
         self.addCleanup(pb.close_batch)
         finish_round(['crawl', 'export'], {'channel': 'rss'}, batch, run_id='run-1',
                      results={'crawl': {'status': 'error', 'detail': '失败 10 个'}})
-        ps._STATE_FILE.unlink()
+        ps._state_file().unlink()
         with patch.object(pb, '_last_settled', ''), \
              patch.object(pb, '_last_settled_file', None):
             finish_round(['index', 'extract'], None, batch, run_id='run-2',
@@ -542,7 +542,7 @@ class DailyBatchResultTests(RoundStore):
                      results={'crawl': {
                          'status': 'error', 'detail': '失败 1 个',
                          'failures': [{'title': '某订阅', 'reason': '连不上'}]}})
-        kept = ps._STATE_FILE.read_text(encoding='utf-8')
+        kept = ps._state_file().read_text(encoding='utf-8')
         with patch.object(ps, '_write_state', Mock(side_effect=OSError('磁盘满'))):
             finish_round(['index', 'extract'], None, batch, run_id='run-2',
                          started='2026-10-14 09:30:00')
@@ -555,7 +555,7 @@ class DailyBatchResultTests(RoundStore):
         self.assertEqual(['crawl', 'export', 'index', 'extract'],
                          pipeline.retry_failed_plan())
         # 盘上那份一字未动(这一批上一轮的汇总,同样带着那条失败)
-        self.assertEqual(kept, ps._STATE_FILE.read_text(encoding='utf-8'))
+        self.assertEqual(kept, ps._state_file().read_text(encoding='utf-8'))
         # 降级要说出来:一格结构化字段(面板直接显示)+ 一行日志 + 日报的提示
         self.assertIn('没能写进磁盘', last['persist_issue'])
         self.assertTrue(any('没能写进磁盘' in line for line in last['log']), last['log'])

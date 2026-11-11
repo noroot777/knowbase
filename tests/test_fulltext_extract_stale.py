@@ -20,7 +20,7 @@ import unittest
 from contextlib import closing
 from unittest.mock import Mock, patch
 
-from kb import config, extract, llm, scanner, store
+from kb import extract, llm, scanner, store
 from kb.chunker import split_chunks
 from kb.collectors.feeds import FeedCollector
 from kb.config import Source
@@ -38,16 +38,11 @@ class StaleCase(FullTextCase):
 
     def setUp(self):
         super().setUp()
-        vault = self.root / 'vault'
-        for p in (patch.object(scanner, 'VAULT_ROOT', vault),
-                  patch.object(extract, 'VAULT_ROOT', vault)):
-            p.start(); self.addCleanup(p.stop)
-        self.src = Source('rss', vault / 'source' / 'rss')
+        self.src = Source('rss', self.root / 'vault' / 'source' / 'rss')
 
     def kb(self):
-        # config.DB_PATH 由 FullTextCase 指到 tmp;`store.connect` 的默认参数在
-        # 函数定义时就绑死了,所以这里和被测代码一样显式现读它。
-        return closing(store.connect(config.DB_PATH))
+        # 数据目录由 FullTextCase 指到 tmp,缺省连的就是那里的 kb.db。
+        return closing(store.connect())
 
     def index(self, rel: str):
         """按索引阶段那条真路径把这篇 md 扫进 kb.db。"""

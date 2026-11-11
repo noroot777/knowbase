@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kb import scanner, store
+from kb import config, store
 from kb.config import Source
 from tests.scan_fixture import REAL_CONNECT, ScanFixture
 
@@ -160,7 +160,7 @@ class ScanAuthorizationTests(ScanFixture):
         self.seed('a.md')
         nested = self.write('nested/b.md')
         sources = [*self.sources, Source('overlap', self.sources[0].root / 'nested')]
-        with mock.patch.object(scanner, 'SOURCES', sources):
+        with config.sandbox(sources=sources):
             self.index()
             before = self.snapshot()
             for row in self.rows('documents'):
@@ -246,7 +246,7 @@ class ScanAuthorizationTests(ScanFixture):
         nested = self.sources[0].root / 'nested'
         sources = [*self.sources, Source('overlap', nested, skip_dirs=frozenset({'excluded'}))]
         (self.vault / path).unlink()
-        with mock.patch.object(scanner, 'SOURCES', sources):
+        with config.sandbox(sources=sources):
             report, removed = self.index()
         self.assertFalse(report.errors)
         self.assertEqual(0, removed)

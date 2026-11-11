@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from kb.config import VAULT_ROOT
+from kb import config
 from kb.feeds import registry as reg
 from kb.maintenance import maintenance_lock
 from kb.feeds import digest as digest, x_channels as x_channels
@@ -497,13 +497,13 @@ def _export(kind: str, hold_untranslated: bool = False,
     # refused:交付闸门拒掉的那几篇(人在这一轮中途把它们暂缓 / 不再收录了)。
     # **跳过的如实列出**(元规则),不混进 `done` 也不混进 `errors`。
     errors, done, refused = [], 0, 0
-    root = VAULT_ROOT / 'source' / kind
+    root = config.vault_root() / 'source' / kind
     root.mkdir(parents=True, exist_ok=True)
     for item in rows:
         if _state.get('stop_requested'):
             break
-        path = VAULT_ROOT / export_path(kind, item['key'])
-        rel = str(path.relative_to(VAULT_ROOT))
+        path = config.vault_root() / export_path(kind, item['key'])
+        rel = str(path.relative_to(config.vault_root()))
         title, body = translate.display(item)
         # 标题被译了也算"这一篇是译文":只有一行标题的短动态(正文为空)整条
         # 可读内容就是标题,不标的话 vault 里这一篇看不出是译文、也丢掉了

@@ -82,6 +82,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from kb import config
 from kb.feeds import sync
 from kb.feeds.x_article import lead_text, needs_article
 from kb.feeds.x_article_links import _ARTICLE_LINK, _first, _text_closed, _URL_RUN
@@ -193,7 +194,7 @@ class LiteralBracketTests(FeedgrabRound):
         self.assertEqual(1, len(calls.urls), '自己那篇长文只该问一次')
 
         sync.export('social')
-        mds = list(sync.VAULT_ROOT.rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         md = mds[0].read_text(encoding='utf-8')
         self.assertIn(reference, md, '导出的 md 里那条参考地址也被剪断了')
@@ -513,7 +514,7 @@ class ClosedCodeSpanTests(FeedgrabRound):
         self.assertEqual(1, len(calls.urls), '那一次询问根本没发出去')
 
         sync.export('social')
-        mds = list(sync.VAULT_ROOT.rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         md = mds[0].read_text(encoding='utf-8')
         self.assertIn(FULL, md, '导出的 md 里只有那几条链接,没有全文')

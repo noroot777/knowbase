@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb import maintenance, pipeline_state
+from kb import config, pipeline_state
 from kb.collectors import FetchScope
 from kb.feeds import fetching, registry as reg, sync, x_browser, x_channels, x_feedgrab
 from kb.web import intake_api
@@ -48,12 +48,8 @@ class ChannelBase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(sync, 'VAULT_ROOT', self.root / 'vault'),
-                  patch.object(x_channels, 'BROWSER_PROFILE', self.root / 'profile'),
-                  patch.object(x_channels, 'FEEDGRAB_HOME', self.root / 'feedgrab')):
-            p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.root / 'vault')
+        box.start(); self.addCleanup(box.stop)
         self.state = deepcopy(pipeline_state._state)
         pipeline_state._state.update(running=False, stop_requested=False)
         self.addCleanup(lambda: pipeline_state._state.update(self.state))
@@ -383,7 +379,7 @@ class ConfigurationErrorTests(ChannelBase):
         settings = self.settings(x_channels.BROWSER)
         why = reg.configuration_error(reg.subscription('social', s['id']), settings)
         self.assertIn('登录', why)
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True); cookies.write_bytes(b'x')
         self.assertEqual('', reg.configuration_error(reg.subscription('social', s['id']),
                                                      settings))
@@ -397,7 +393,7 @@ class ConfigurationErrorTests(ChannelBase):
         with patch('shutil.which', return_value='/usr/local/bin/feedgrab'):
             why = reg.configuration_error(reg.subscription('social', s['id']), settings)
             self.assertIn('登录', why)
-            sessions = x_channels.FEEDGRAB_HOME / 'sessions'
+            sessions = x_channels.feedgrab_home() / 'sessions'
             sessions.mkdir(parents=True); (sessions / 'twitter.json').write_text('{}')
             self.assertEqual('', reg.configuration_error(
                 reg.subscription('social', s['id']), settings))
@@ -423,7 +419,7 @@ class ChannelApiTests(ChannelBase):
         self.settings(x_channels.FEEDGRAB)
         data = self.client.get('/api/intake/social/x-channel').json()
         self.assertIn('feedgrab login twitter', data['login_command'])
-        self.assertIn(str(x_channels.FEEDGRAB_HOME / 'sessions'), data['login_command'])
+        self.assertIn(str(x_channels.feedgrab_home() / 'sessions'), data['login_command'])
         self.assertFalse(data['needs_login_window'])
 
     def test_opening_a_login_window_is_refused_on_the_other_channels(self):
@@ -495,7 +491,7 @@ class ChannelApiTests(ChannelBase):
         with patch.object(x_browser, 'probe', return_value=(True, '登录态有效')) as probe:
             r = self.x_act('/api/intake/social/x-channel/check')
         self.assertEqual((True, '登录态有效'), (r.json()['ready'], r.json()['detail']))
-        self.assertEqual(str(x_channels.BROWSER_PROFILE), probe.call_args[0][0])
+        self.assertEqual(str(x_channels.browser_profile()), probe.call_args[0][0])
 
     def test_checking_the_feedgrab_channel_runs_its_doctor(self):
         self.settings(x_channels.FEEDGRAB)
@@ -533,7 +529,7 @@ class CollectIntegrationTests(ChannelBase):
     def test_a_browser_round_lands_entries_and_a_watermark(self):
         s = self.sub('Example')
         settings = self.settings(x_channels.BROWSER)
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True); cookies.write_bytes(b'x')
         with prefetched(self.harvest_of()):
             summary = sync.collect('social', FetchScope())
@@ -553,7 +549,7 @@ class CollectIntegrationTests(ChannelBase):
         都已经超预算,整轮一条也取不走 —— 而东西明明已经抓在手里了。"""
         self.sub('Example')
         self.settings(x_channels.BROWSER)
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True); cookies.write_bytes(b'x')
         with patch.object(sync, 'COLLECT_SECONDS', 1), \
                 patch.object(sync, 'SOURCE_SECONDS', 0.2), \
@@ -569,7 +565,7 @@ class CollectIntegrationTests(ChannelBase):
         for i in range(8):
             self.sub(f'Acct{i}')
         self.settings(x_channels.BROWSER)
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True); cookies.write_bytes(b'x')
 
         def fake(jobs, **kw):

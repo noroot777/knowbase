@@ -36,7 +36,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb import collectors, daily_run, llm  # noqa: E402
+from kb import collectors, config, daily_run  # noqa: E402
 from kb.source_types import feed_types  # noqa: E402
 from tests.headless import probe_env, requires_headless, run_probe  # noqa: E402
 from kb.web import pipeline_api  # noqa: E402
@@ -57,9 +57,9 @@ class _Sandbox(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        original = llm._SECRETS_PATH
-        llm._SECRETS_PATH = self.dir / "secrets.json"
-        self.addCleanup(lambda: setattr(llm, "_SECRETS_PATH", original))
+        box = config.sandbox(data_dir=self.dir)
+        box.start()
+        self.addCleanup(box.stop)
 
 
 class RegistryTests(_Sandbox):
@@ -124,22 +124,20 @@ class ScopeTests(_Sandbox):
         # 用户只同步 RSS 的设置静默换成全部来源)。一个都没剩才补默认,那一条钉在
         # tests/test_daily_report.py 的 test_unknown_channels_fall_back_to_defaults。
         # 原来这条钉的是页头那颗「定时同步」(它连同接口一起删了)。
-        path = self.dir / "daily.json"
-        path.write_text(json.dumps({"enabled": True, "time": "08:00",
-                                    "channels": ["没这个通道", "rss"]}), encoding="utf-8")
-        with patch.object(daily_run, "SETTINGS_FILE", path):
-            self.assertEqual(["rss"], daily_run.load_settings()["channels"])
+        daily_run.settings_file().write_text(json.dumps(
+            {"enabled": True, "time": "08:00",
+             "channels": ["没这个通道", "rss"]}), encoding="utf-8")
+        self.assertEqual(["rss"], daily_run.load_settings()["channels"])
 
     def test_daily_scope_keeps_wechat_under_its_new_name(self):
-        path = self.dir / "daily.json"
-        path.write_text(json.dumps({"enabled": True, "time": "08:00",
-                                    "channels": [RETIRED, "rss"]}), encoding="utf-8")
-        with patch.object(daily_run, "SETTINGS_FILE", path):
-            self.assertEqual([LIVE, "rss"], daily_run.load_settings()["channels"])
-            self.assertEqual(LIVE, daily_run.default_channels()[0])
-            # 保存时送进来的旧名字同样落成新的
-            self.assertEqual([LIVE], daily_run.save_settings(
-                False, "08:00", [RETIRED])["channels"])
+        daily_run.settings_file().write_text(json.dumps(
+            {"enabled": True, "time": "08:00",
+             "channels": [RETIRED, "rss"]}), encoding="utf-8")
+        self.assertEqual([LIVE, "rss"], daily_run.load_settings()["channels"])
+        self.assertEqual(LIVE, daily_run.default_channels()[0])
+        # 保存时送进来的旧名字同样落成新的
+        self.assertEqual([LIVE], daily_run.save_settings(
+            False, "08:00", [RETIRED])["channels"])
 
 
 class ChannelApiTests(_Sandbox):

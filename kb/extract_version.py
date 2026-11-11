@@ -6,13 +6,11 @@
 **判「还是不是同一组输入」那一族**:指纹怎么算、从哪儿取样、两道判据、落库前
 那道断言,外加「这一篇此刻还在不在」。协调(取维护锁、`BEGIN IMMEDIATE`、
 落库、回写)仍在 `kb.extract.commit_extraction`。
-
-**要用 `VAULT_ROOT` 一律函数内 `from kb.extract import VAULT_ROOT`**,不在模块
-级把它绑成自己的全局:夹具一律打桩 `extract.VAULT_ROOT`(那是生产里唯一的那
-一份),绑成本模块的全局就等于在测试里读真实 vault(理由同
-`kb.extract_writeback`)。
 """
 import hashlib
+
+from kb import config
+
 
 class StaleBody(Exception):
     """这次提取结果针对的那份正文,已经不是当前那一份了 —— 结果作废。
@@ -139,10 +137,9 @@ def _input_moved(conn, path: str, input_seen: str, *,
         return "喂给模型的输入已更新(标题/账号/正文),提取结果作废"
     if file_must_match:
         from kb import store
-        from kb.extract import VAULT_ROOT
         from kb.scanner import file_hash
         try:
-            text = (VAULT_ROOT / path).read_text(encoding="utf-8")
+            text = (config.vault_root() / path).read_text(encoding="utf-8")
         except FileNotFoundError:
             return ""               # 见 docstring:这一档交给回写那道锁内复查
         except OSError as e:
@@ -168,9 +165,8 @@ def _require_current_input(conn, path: str, input_seen: str) -> None:
 
 def _still_indexed(conn, doc_path: str) -> bool:
     """这一篇此刻还在 vault、也还在库里吗。**只在持着维护锁时问才有意义。**"""
-    from kb.extract import VAULT_ROOT
 
-    if not (VAULT_ROOT / doc_path).exists():
+    if not (config.vault_root() / doc_path).exists():
         return False
     return conn.execute("SELECT 1 FROM documents WHERE path=? LIMIT 1",
                         (doc_path,)).fetchone() is not None

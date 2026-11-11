@@ -44,7 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb.config import DATA_DIR, VAULT_ROOT          # noqa: E402
+from kb import config          # noqa: E402
 from kb.feeds import registry as reg                # noqa: E402
 from kb.maintenance import LockBusy, maintenance_lock  # noqa: E402
 
@@ -256,7 +256,7 @@ def _mark(out: Path, plan: dict, phase: str) -> None:
 def _plans(source_id: int | None = None) -> list[tuple[Path, dict]]:
     """没做完的清理(新到旧)。"""
     out = []
-    for p in sorted((DATA_DIR / 'backups').glob('feedtrim-*/progress.json')):
+    for p in sorted((config.data_dir() / 'backups').glob('feedtrim-*/progress.json')):
         try:
             plan = json.loads(p.read_text(encoding='utf-8'))
         except (OSError, ValueError):
@@ -334,7 +334,7 @@ def _apply(out: Path, plan: dict, allow_favorites: bool = False) -> None:
         if not plan.get('vault'):
             gone = 0
             for p in dead:
-                fp = VAULT_ROOT / p
+                fp = config.vault_root() / p
                 if fp.exists():
                     fp.unlink()
                     gone += 1
@@ -364,7 +364,7 @@ def _backup(source: dict, cut: list[dict], paths: list[str], floor: str) -> Path
     """
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     slug = ''.join(ch if ch.isalnum() else '-' for ch in source['name'])[:30].strip('-')
-    root = DATA_DIR / 'backups'
+    root = config.data_dir() / 'backups'
     root.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix=f'feedtrim-{source["id"]}-{slug}-{stamp}-', dir=root))
     (out / 'feed_items.json').write_text(json.dumps(cut, ensure_ascii=False, indent=1))
@@ -373,8 +373,8 @@ def _backup(source: dict, cut: list[dict], paths: list[str], floor: str) -> Path
          'keys': [r['key'] for r in cut], 'paths': paths}, ensure_ascii=False, indent=1))
     with tarfile.open(out / 'vault-md.tar.gz', 'w:gz') as t:
         for p in paths:
-            if (VAULT_ROOT / p).exists():
-                t.add(VAULT_ROOT / p, arcname=p)
+            if (config.vault_root() / p).exists():
+                t.add(config.vault_root() / p, arcname=p)
     return out
 
 

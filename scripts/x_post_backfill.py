@@ -488,7 +488,7 @@ def main(argv=None) -> int:
         deadline = time.monotonic() + args.budget
         try:
             with x_browser.browser_session(
-                    str(x_channels.BROWSER_PROFILE), settings.get('x_chrome_path', ''),
+                    str(x_channels.browser_profile()), settings.get('x_chrome_path', ''),
                     attach=args.channel == 'attach') as page:
                 page.open_page('about:blank')
                 stats = repair(rows, page, apply=args.yes, deadline=deadline, progress=report,

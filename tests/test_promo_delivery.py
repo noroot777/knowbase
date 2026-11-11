@@ -25,7 +25,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from kb import extract, scanner, store                   # noqa: E402
+from kb import config, extract, scanner, store           # noqa: E402
 
 from tests.promo_delivery_fixture import (                # noqa: E402
     ACCOUNT, NEW_BODY, OLD_BODY, PATH, _Vault)
@@ -72,7 +72,7 @@ class ReclassifyVaultTest(unittest.TestCase):
     def _judge(self, level: str):
         """落一次判定并把两处标记对齐。**不传任何「上次是不是 hard」的信号** ——
         md 那行按库里的判定幂等对齐(`extract_promo.align_promo_tag`)。"""
-        with mock.patch.object(extract, "VAULT_ROOT", self.vault):
+        with config.sandbox(vault_root=self.vault):
             self.assertTrue(extract.save_promo(self.conn, "a.md",
                                                {"level": level, "reason": "r"}))
             extract.sync_promo_tag(self.conn, "a.md", level)
@@ -115,7 +115,7 @@ class ReclassifyVaultTest(unittest.TestCase):
         不再带这个标签,面板和 obs 上都看不出来。
         """
         self._judge("hard")
-        with mock.patch.object(extract, "VAULT_ROOT", self.vault):
+        with config.sandbox(vault_root=self.vault):
             extract.remove_writeback_tag("a.md", extract.PROMO_TAG)
         self.assertNotIn(extract.PROMO_TAG, self.md.read_text(encoding="utf-8"))
         self.assertIn(extract.PROMO_TAG, self._reindex())
@@ -158,7 +158,7 @@ class ReclassifyVaultTest(unittest.TestCase):
             extract.save_extraction(self.conn, "a.md", {
                 "entities": [], "topics": [], "summary": "改判",
                 "promo": {"level": "none", "reason": "不是广告"}})
-            with mock.patch.object(extract, "VAULT_ROOT", self.vault):
+            with config.sandbox(vault_root=self.vault):
                 extract.writeback_extraction(self.conn, "a.md", {
                     "entities": [], "topics": [],
                     "promo": {"level": "none", "reason": "不是广告"}})
@@ -176,7 +176,7 @@ class ReclassifyVaultTest(unittest.TestCase):
         「摘标签」会报成成功,库里是 none、md 里那行还在,再没有人回来看它。
         抛出去才有人接(`align_promo_tag` 回读确认 → 留待办)。
         """
-        with mock.patch.object(extract, "VAULT_ROOT", self.vault / "nope"):
+        with config.sandbox(vault_root=self.vault / "nope"):
             with self.assertRaises(OSError):
                 extract.remove_writeback_tag("a.md", extract.PROMO_TAG)
 
@@ -250,8 +250,7 @@ class StagedBodyTest(_Vault):
     def _scan_the_fixture(self, *, report=None):
         """索引那一趟的扫描结果 —— 只给夹具这一篇,别的全是真的。
 
-        不能让 `scan_all` 去扫真实 vault(它按 `kb.config` 解析来源目录,
-        patch `scanner.VAULT_ROOT` 盖不住)。切块、upsert、FTS、提交全是真实的。
+        扫描结果在这里直接给定,切块、upsert、FTS、提交全是真实的。
         """
         if report is not None:
             report.start([], self.vault)

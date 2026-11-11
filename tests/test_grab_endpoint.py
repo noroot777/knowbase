@@ -347,7 +347,7 @@ class EndpointTests(EndpointCase):
                    'published': '', 'content_kind': 'content'})
         self.mark_exported(PAGE, path)
         self.index_doc(path)
-        (config.VAULT_ROOT / path).unlink()
+        (config.vault_root() / path).unlink()
         with self.pipeline_patch():
             data = self.post().json()
         self.assertEqual((data['duplicate'], data['done']), (True, False))
@@ -400,7 +400,7 @@ class EndpointTests(EndpointCase):
         # **第四档是这个口子存在的理由**:两个 hash 还相等(`exported` 为真)而
         # vault 里那一篇没了 —— 按库里那两个 hash 算就是「已完成」,而它搜不到。
         # 少了这一档,把 `done` 换成 `exported` 的改法整组全绿(实测红 0 条)。
-        (config.VAULT_ROOT / path).unlink()
+        (config.vault_root() / path).unlink()
         with self.pipeline_patch():
             got = self.client.get('/api/grab/state', params={'url': PAGE}).json()
         self.assertEqual((got['done'], got['owing']), (False, '导出的那个笔记文件不见了'))

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import io
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kb import cli, config, pipeline_stages, scanner, store
+from kb import cli, config, pipeline_stages
 from kb.feeds import exclusion
 from tests.feed_trim_fixture import trim
 from tests.scan_fixture import ScanFixture, TEXT
@@ -54,10 +53,8 @@ class ScanIndexEntryTests(ScanFixture):
     def test_unused_default_sources_do_not_fail_fresh_or_repeated_indexing(self):
         path = self.write()
         self.sources[1].root.rmdir()
-        sources = [replace(source, root=self.vault / 'source' / source.name)
-                   for source in config.SOURCES]
-        with mock.patch.object(scanner, 'SOURCES', sources), \
-             mock.patch.object(store, 'SOURCES', sources):
+        sources = config.builtin_sources(self.vault / 'source')
+        with config.sandbox(sources=sources):
             for _attempt in range(2):
                 result, output = self.cli_index()
                 self.assertEqual(0, result, output)
@@ -173,9 +170,7 @@ class ScanIndexEntryTests(ScanFixture):
         path = self.seed()
         (self.vault / path).unlink()
         self.index()
-        with mock.patch.object(config, 'VAULT_ROOT', self.vault), \
-             mock.patch.object(config, 'DB_PATH', self.db):
-            exclusion._cleanup('rss', [path])
+        exclusion._cleanup('rss', [path])
         self.assertEqual([], self.rows('favorite_document_recovery'))
         self.write()
         self.index()

@@ -3,7 +3,7 @@
 
 从 `kb/daily_run.py` 里分出来的(单文件 700 行上限)。**分的是新增的这一块职责,
 不是把旧代码搬走** —— 旧代码那边有一大批回归在 `patch.object(daily_run, ...)`
-打桩模块属性(`SETTINGS_FILE`、`_channel_labels`、`datetime`…),而 `from ... import`
+打桩模块属性(`settings_file()`、`_channel_labels`、`datetime`…),而 `from ... import`
 带过去的是**名字不是绑定**:搬走定义之后那些打桩会**静默穿不过去**,看起来像代码
 坏了(实测 7 条红,其中 4 条是 `_book` 这个模块级名字漏带出来的 NameError)。
 往外搬的成本不在行数上,在这儿。

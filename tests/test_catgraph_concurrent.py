@@ -237,11 +237,9 @@ class ConcurrentPublishTest(unittest.TestCase):
     def _cache_fp(self) -> str:
         sys.path.insert(0, str(REPO / "scripts" / "wiki"))
         import taxonomy as T
-        old, T.CACHE_DIR = T.CACHE_DIR, self.cache_dir
-        try:
+        from kb import config
+        with config.sandbox(data_dir=self.cache_dir):
             return T.cache_fingerprint(T.SKILLS)
-        finally:
-            T.CACHE_DIR = old
 
     def test_a_stale_run_does_not_hide_candidates_the_cache_never_saw(self):
         """新候选只在页面上(显示成待归类),分类缓存一条都没变:旧任务照样不许发。

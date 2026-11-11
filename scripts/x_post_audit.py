@@ -38,7 +38,7 @@ def pending(result: dict, *, apply=False) -> bool:
 
 
 def path():
-    return reg.DB_PATH.with_suffix('.x-post-audit.db')
+    return reg.db_path().with_suffix('.x-post-audit.db')
 
 
 def version(row: dict) -> str:

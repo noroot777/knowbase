@@ -20,7 +20,7 @@
 产物是 vault 里的一篇 markdown(`<vault>/daily/YYYY-MM-DD.md`),不是数据库里的
 一行:kb.db 是可以随时删掉重建的索引,而日报是花了模型钱写出来的东西,重建索引
 不该把它弄丢;放进 vault 也顺带让 Obsidian 那头能直接读。这个目录不在
-`kb.config.SOURCES` 的任何一棵树下,所以日报自己不会被索引进库、更不会成为
+`kb.config.sources()` 的任何一棵树下,所以日报自己不会被索引进库、更不会成为
 下一份日报的素材。
 
 **「这一条上报过没有」按账本判,不靠时间窗推断**(`daily_carried` 表)。原来两个
@@ -51,7 +51,8 @@ import yaml
 
 from kb import daily_carry as carry
 from kb import daily_refs
-from kb.config import PRIMARY_SOURCE_NAMES, VAULT_ROOT
+from kb import config
+from kb.config import PRIMARY_SOURCE_NAMES
 from kb.daily_carry import STAMP, commit_lock, mark_carried, parse_ts, release
 from kb.daily_gain import material_sig, pending  # noqa: F401  (搬出去的两个口径,
 # `daily.pending` / `daily.material_sig` 这类既有写法照旧可用;见 daily_gain 的说明)
@@ -126,7 +127,7 @@ _SOURCE_LABEL = {
 
 
 def report_dir() -> Path:
-    return VAULT_ROOT / DIR_NAME
+    return config.vault_root() / DIR_NAME
 
 
 def _label(source: str) -> str:
@@ -193,7 +194,7 @@ def _enrich(conn, row, when: datetime | None, late: bool) -> dict:
     # 没提取过的文档没有 summary(提取失败、或者刚索引完还没轮到它)。拿正文开头
     # 顶上,总比把这条从日报里整个漏掉强 —— 带着 HTML 的先剥掉(见 `daily_excerpt`)。
     doc['excerpt'] = ((doc['summary'] or '').strip()
-                      or _excerpt(conn, VAULT_ROOT, doc['path'], EXCERPT))[:EXCERPT]
+                      or _excerpt(conn, config.vault_root(), doc['path'], EXCERPT))[:EXCERPT]
     return doc
 
 

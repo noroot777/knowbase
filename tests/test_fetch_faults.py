@@ -23,7 +23,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from kb import fetch_rounds, pipeline, pipeline_stages
+from kb import config, fetch_rounds, pipeline, pipeline_stages
 from kb import pipeline_state as ps
 from tests.fetch_rounds_fixture import BOOK, T, _Base
 
@@ -50,7 +50,7 @@ class Producer:
 
     def materialize(self):
         one = 'source/rss/b.md'
-        target = config.VAULT_ROOT / one
+        target = config.vault_root() / one
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('---\\ntitle: b\\n---\\n第二个运行真写出来的那篇\\n',
                           encoding='utf-8')
@@ -161,7 +161,7 @@ class ARefusedStartLeavesNoTraceTests(_Base):
         故障过去、再点一次同步,这一轮照常登记、照常计数,而且是第 1 次。"""
         data = self.root / 'data'
         data.write_text('占住目录位置', encoding='utf-8')
-        with patch.object(fetch_rounds, 'DATA_DIR', data):
+        with config.sandbox(data_dir=data):
             with self.assertRaises(fetch_rounds.NoEvidence):
                 fetch_rounds.open_round('batch-a', T(DAY))
             self.assertIsNone(fetch_rounds.today(T(DAY)))
@@ -174,13 +174,12 @@ class ARefusedStartLeavesNoTraceTests(_Base):
 
     def _pipeline(self, stages, batch='batch-a'):
         """起跑到收尾都走真的 `_run_pipeline`,返回 `(异常, crawl 卡片, 日志)`。"""
-        with patch.object(ps, '_STATE_FILE', self.root / 'pipeline_state.json'), \
-                patch.dict(ps._state, {
-                    'run_id': 'run-1', 'batch': batch, 'running': True, 'log': [],
-                    'planned_stages': list(stages), 'stop_requested': False,
-                    'current_stage': '', 'finished_at': '', 'seq_gen': 1,
-                    'stages': {name: {'status': 'pending', 'detail': ''}
-                               for name in ps.STAGES}}):
+        with patch.dict(ps._state, {
+                'run_id': 'run-1', 'batch': batch, 'running': True, 'log': [],
+                'planned_stages': list(stages), 'stop_requested': False,
+                'current_stage': '', 'finished_at': '', 'seq_gen': 1,
+                'stages': {name: {'status': 'pending', 'detail': ''}
+                           for name in ps.STAGES}}):
             try:
                 pipeline._run_pipeline(list(stages), {'channel': 'rss'})
                 raised = None
@@ -478,7 +477,7 @@ class TwoThingsAtOnceTests(_Base):
                 except fetch_rounds.NoEvidence:
                     refused.append(i)
 
-            with patch.object(fetch_rounds, 'DATA_DIR', self.root / f'fresh-{i}'):
+            with config.sandbox(data_dir=self.root / f'fresh-{i}'):
                 threads = [threading.Thread(target=panel), threading.Thread(target=sync)]
                 for thread in threads:
                     thread.start()

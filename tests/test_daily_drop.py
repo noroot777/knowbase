@@ -12,7 +12,6 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from kb import config, daily, daily_carry, scanner, store
 from tests.test_daily_carried import T, _Base, add_doc
@@ -116,10 +115,8 @@ class DisabledSourceTests(unittest.TestCase):
                           enabled=False),
             config.Source(name='live', root=self.root / 'source' / 'live'),
         ]
-        for p in (patch.object(scanner, 'SOURCES', self.sources),
-                  patch.object(scanner, 'VAULT_ROOT', self.root),
-                  patch.object(store, 'SOURCES', self.sources)):
-            p.start(); self.addCleanup(p.stop)
+        self.box = config.sandbox(vault_root=self.root, sources=self.sources)
+        self.box.start(); self.addCleanup(self.box.stop)
         self.conn = store.connect(self.root / 'kb.db')
         self.addCleanup(self.conn.close)
 
@@ -165,7 +162,8 @@ class DisabledSourceTests(unittest.TestCase):
         名字、来源组和别名一个都不许动(`expand_sources('日报')` 还要查得到
         库里那 108 篇),所以这条只问 `enabled`。
         """
-        off = {s.name for s in config.SOURCES if not s.enabled}
+        # 问的是内置那份清单,不是 setUp 摆的那两棵树
+        off = {s.name for s in config.builtin_sources(Path()) if not s.enabled}
         self.assertEqual({'dr'}, off)
         self.assertEqual(['dr'], config.expand_sources('日报'))
         self.assertIn('dr', config.PRIMARY_SOURCE_NAMES)

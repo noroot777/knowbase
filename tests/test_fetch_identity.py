@@ -124,14 +124,9 @@ class TheRealExporterReportsOnlyFreshFilesTests(_Base):
 
     def setUp(self):
         super().setUp()
-        from kb import maintenance
         from kb.feeds import registry as reg
         from kb.feeds import sync as fsync
         self.reg, self.fsync = reg, fsync
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(fsync, 'VAULT_ROOT', self.vault)):
-            p.start(); self.addCleanup(p.stop)
         self.source = reg.save_subscription('rss', {'name': 'T',
                                                     'url': 'https://e.org/f.xml'})
 

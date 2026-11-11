@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 import build_catgraph as B  # noqa: E402
 import taxonomy as T  # noqa: E402
 
+from kb import config  # noqa: E402
 from tests.test_catgraph import _group  # noqa: E402
 
 
@@ -39,9 +40,8 @@ class PublishGateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        old = T.CACHE_DIR
-        T.CACHE_DIR = Path(self.tmp.name)
-        self.addCleanup(lambda: setattr(T, "CACHE_DIR", old))
+        box = config.sandbox(data_dir=Path(self.tmp.name)).start()
+        self.addCleanup(box.stop)
         self.out_dir = Path(self.tmp.name) / "vault"
         self.out_dir.mkdir()
         self.page = self.out_dir / B.VIEWS["skills"]["out"]

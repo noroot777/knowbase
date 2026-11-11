@@ -46,7 +46,7 @@ def hold_sqlite_writer(seconds):
     taken = threading.Event()
 
     def run():
-        conn = sqlite3.connect(reg.DB_PATH, timeout=0)
+        conn = sqlite3.connect(reg.db_path(), timeout=0)
         try:
             conn.execute('BEGIN IMMEDIATE')
             taken.set()
@@ -66,7 +66,7 @@ def hold_sqlite_until(case):
     taken, release = threading.Event(), threading.Event()
 
     def run():
-        conn = sqlite3.connect(reg.DB_PATH, timeout=0)
+        conn = sqlite3.connect(reg.db_path(), timeout=0)
         try:
             conn.execute('BEGIN IMMEDIATE')
             taken.set()

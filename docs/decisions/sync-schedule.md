@@ -98,7 +98,7 @@
     `load_last_run()` 是磁盘原样,只在重启恢复那条路上直接用。口径在 `pipeline_state.last_result` /
     `_latest_locked`,整套判据见 `pipeline-history.md`。
   - 批次那一档的权威是**整批的汇总**(`_aggregate`),`_latest_locked()` 优先取它;它是某一个状态文件
-    的汇总(`_aggregate_file`),`_STATE_FILE` 指向别处时一律作废。
+    的汇总(`_aggregate_file`),状态文件换了位置(`_state_file()`)时一律作废。
   - **每一次收尾都要重设这份内存权威,一条分支都不许跳过**(口径收在 `_save_own`)。否则新一批头一轮
     收尾之后权威位上还挂着上一批的汇总,面板显示上一批的结论、重试去抓上一批的来源,而磁盘是对的。
   - **整批那份是权威,与写成不成功无关**:`_remember_aggregate` 在写失败那条路上照样调(记的是带

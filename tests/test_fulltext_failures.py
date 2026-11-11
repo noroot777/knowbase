@@ -261,7 +261,7 @@ class RecheckCase(FullTextCase):
 
     def _backup(self, name, key, body):
         """摆一个备份库。结构同生产那份(回填前自己做的 `hn-fulltext-*`)。"""
-        path = reg.DB_PATH.parent / 'backups' / name / 'feeds.db'
+        path = reg.db_path().parent / 'backups' / name / 'feeds.db'
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
         with conn:

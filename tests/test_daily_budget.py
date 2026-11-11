@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from kb import daily, daily_carry, daily_prompt, llm, llm_stages, store
+from kb import config, daily, daily_prompt, llm, llm_stages, store
 
 MODEL = llm.Model('openai', 'test-model')
 
@@ -36,13 +36,10 @@ class _Base(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.db = self.root / 'kb.db'
-        connect = store.connect
-        self.conn = connect(self.db)
+        self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
         self.chat = Mock(return_value='## 今日要点\n\n- **有事**:说明 [1]')
-        for p in (patch.object(daily, 'VAULT_ROOT', self.root / 'vault'),
-                  patch.object(daily_carry, 'DATA_DIR', self.root),
-                  patch.object(store, 'connect', lambda *a, **k: connect(self.db)),
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.root / 'vault'),
                   patch.object(llm_stages, 'stage_model', Mock(return_value=MODEL)),
                   patch.object(llm, 'chat', self.chat)):
             p.start(); self.addCleanup(p.stop)

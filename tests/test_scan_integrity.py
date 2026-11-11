@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from kb import scanner, store
+from kb import config, scanner, store
 from tests.scan_fixture import ScanFixture, TEXT
 
 
@@ -119,8 +119,8 @@ class ScanIntegrityTests(ScanFixture):
             [replace(self.sources[0], enabled=False), self.sources[1]],
         )
         for sources in variants:
-            with self.subTest(sources=sources), mock.patch.object(scanner, 'SOURCES', sources):
-                report, removed = self.index()
+            with self.subTest(sources=sources):
+                report, removed = self.index(scan_sources=sources)
                 after = self.snapshot()
                 after.pop('index_scan_roots')
                 after.pop('index_scan_directories')
@@ -217,8 +217,7 @@ class ScanIntegrityTests(ScanFixture):
         sources = [replace(source, root=Path('vault') / 'source' / source.name)
                    for source in self.sources]
         with contextlib.chdir(self.root), \
-             mock.patch.object(scanner, 'VAULT_ROOT', Path('vault')), \
-             mock.patch.object(scanner, 'SOURCES', sources):
+             config.sandbox(vault_root=Path('vault'), sources=sources):
             report, documents = self.scan()
         self.assertFalse(report.errors)
         self.assertEqual([path], [doc.path for doc in documents])

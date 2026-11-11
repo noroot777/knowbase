@@ -26,14 +26,10 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from kb import config, extract, maintenance, pipeline_stages, scanner, store
+from kb import config, extract, pipeline_stages, scanner, store
 from kb.chunker import split_chunks
 from kb.config import Source
 from kb.feeds import registry as reg, sync
-
-# `store.connect` 的真身。`OptInCase` 会把模块上那个名字换成指向临时库的替身,
-# 而「它自己是怎么开连接的」那一条(ReadOnlyMountTests)要问的正是真身。
-_real_store_connect = store.connect
 
 
 class OptInCase(unittest.TestCase):
@@ -44,23 +40,8 @@ class OptInCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.vault = self.root / 'vault'
-        # 维护锁的 lockfile 在 DATA_DIR 下:不指到 tmp 的话这些用例会去 flock
-        # 生产那一个,被 kb-web 正在跑的一轮索引挂住(见 kb.maintenance)。
-        real_connect = store.connect
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(config, 'DB_PATH', self.root / 'kb.db'),
-                  patch.object(scanner, 'VAULT_ROOT', self.vault),
-                  patch.object(extract, 'VAULT_ROOT', self.vault),
-                  patch.object(sync, 'VAULT_ROOT', self.vault),
-                  # **`store.connect` 本身也得换掉。** 它的默认参数
-                  # `db_path=DB_PATH` 在函数定义时就绑死了生产那条路径,而
-                  # `_extract_pass` / `_extract_one` 里是**裸调** `store.connect()`
-                  # —— 只 patch `config.DB_PATH` 的话,凡是走进管道那几步的用例
-                  # 读的都是生产 kb.db(口径同 tests/test_extract_no_body.py)。
-                  patch.object(store, 'connect',
-                               lambda *a, **k: real_connect(self.root / 'kb.db'))):
-            p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.vault)
+        box.start(); self.addCleanup(box.stop)
 
     def kb(self):
         return closing(store.connect())
@@ -192,7 +173,7 @@ class PathContractTests(OptInCase):
         rel = str(written[0].relative_to(self.vault))
 
         # SQL 里那个拼法(extract._FEED_DOC_PATH)对同一条订阅算出来的路径
-        with closing(sqlite3.connect(reg.DB_PATH)) as c:
+        with closing(sqlite3.connect(reg.db_path())) as c:
             rebuilt = [r[0] for r in c.execute(
                 f"SELECT {extract._FEED_DOC_PATH} FROM subscriptions s "
                 "JOIN subscription_items si ON si.subscription_id = s.id")]
@@ -224,7 +205,7 @@ class UnreadableRegistryTests(OptInCase):
         reg.put_items(sub, [{'url': 'https://a.example.org/1', 'title': 'T', 'body': 'B',
                              'published': '2026-10-08 09:00', 'content_kind': 'feed'}])
         self.doc('rss', key)
-        reg.DB_PATH.write_bytes(b'this is not a database')
+        reg.db_path().write_bytes(b'this is not a database')
         with self.kb() as c:
             with self.assertRaises(Exception):
                 extract.pending_docs(c)
@@ -246,11 +227,11 @@ class UnreadableRegistryTests(OptInCase):
         reg.put_items(sub, [{'url': 'https://a.example.org/1', 'title': 'T', 'body': 'B',
                              'published': '2026-10-08 09:00', 'content_kind': 'feed'}])
         self.doc('rss', key)
-        reg.DB_PATH.unlink()
+        reg.db_path().unlink()
         with self.kb() as c:
             with self.assertRaises(Exception):
                 extract.pending_docs(c)
-        self.assertFalse(reg.DB_PATH.exists(), '不许顺手把库建回来')
+        self.assertFalse(reg.db_path().exists(), '不许顺手把库建回来')
 
     def test_an_empty_registry_file_raises_instead_of_being_rebuilt(self):
         """`feeds.db` 被截成 0 字节:抛,而且不许把它重建成一个空库。
@@ -268,11 +249,11 @@ class UnreadableRegistryTests(OptInCase):
                              'published': '2026-10-08 09:00', 'content_kind': 'feed'}])
         path = self.doc('rss', key)
         self.assertEqual([path], self.pending(), '摆盘自检:截断之前它确实排着队')
-        reg.DB_PATH.write_bytes(b'')
+        reg.db_path().write_bytes(b'')
         with self.kb() as c:
             with self.assertRaises(Exception):
                 extract.pending_docs(c)
-        self.assertEqual(0, reg.DB_PATH.stat().st_size, '不许顺手把它重建成一个空库')
+        self.assertEqual(0, reg.db_path().stat().st_size, '不许顺手把它重建成一个空库')
 
     def test_missing_registry_is_fine_without_feed_candidates(self):
         """反向钉一边:纯绿泡泡的库根本不碰 feeds.db。
@@ -281,9 +262,9 @@ class UnreadableRegistryTests(OptInCase):
         不存在的故障 —— 而且这个函数坐在面板每次刷新那条路上。
         """
         path = self.doc('dr-gzh', 'gzh-1')
-        self.assertFalse(reg.DB_PATH.exists(), '这一条的前提就是 feeds.db 不存在')
+        self.assertFalse(reg.db_path().exists(), '这一条的前提就是 feeds.db 不存在')
         self.assertEqual([path], self.pending())
-        self.assertFalse(reg.DB_PATH.exists(), '不该为了问一句开关把 feeds.db 建出来')
+        self.assertFalse(reg.db_path().exists(), '不该为了问一句开关把 feeds.db 建出来')
 
 
 class ColumnTests(unittest.TestCase):
@@ -293,8 +274,8 @@ class ColumnTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        p = patch.object(reg, 'DB_PATH', self.root / 'feeds.db')
-        p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root)
+        box.start(); self.addCleanup(box.stop)
 
     def test_legacy_rows_backfill_to_off(self):
         """老库里的订阅一律补 0 —— 这是一次有意的口径收紧。
@@ -336,7 +317,7 @@ class LegacyRegistryTests(OptInCase):
 
         全程不碰 `reg.db()` —— 碰一下迁移就跑了,这条用例的前提当场消失。
         """
-        with closing(sqlite3.connect(reg.DB_PATH)) as c:
+        with closing(sqlite3.connect(reg.db_path())) as c:
             c.executescript("""
                 CREATE TABLE subscriptions (
                   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL,
@@ -363,7 +344,7 @@ class LegacyRegistryTests(OptInCase):
         self.doc('rss', 'oldkey')                     # 候选里有 feeds 文档,才会去 ATTACH
         with self.kb() as c:
             self.assertEqual([], self.pending_of(c))  # 老订阅补 0 = 不提取,但不许报错
-        with closing(sqlite3.connect(reg.DB_PATH)) as c:
+        with closing(sqlite3.connect(reg.db_path())) as c:
             cols = {r[1] for r in c.execute('PRAGMA table_info(subscriptions)')}
         self.assertIn('extract', cols, '这条路自己要把补列做掉')
 
@@ -372,10 +353,10 @@ class LegacyRegistryTests(OptInCase):
         一个「老库一律拦死」的实现在上面那条里全绿。"""
         self._legacy_registry()
         self.doc('rss', 'oldkey')
-        with closing(sqlite3.connect(reg.DB_PATH)) as c:   # 先让迁移跑一遍
+        with closing(sqlite3.connect(reg.db_path())) as c:   # 先让迁移跑一遍
             pass
         reg.subscriptions('rss')
-        with closing(sqlite3.connect(reg.DB_PATH)) as c:
+        with closing(sqlite3.connect(reg.db_path())) as c:
             c.execute('UPDATE subscriptions SET extract=1'); c.commit()
         self.assertEqual(['source/rss/oldkey.md'], self.pending())
 
@@ -397,14 +378,8 @@ class AwkwardDataDirTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name) / dirname
         (root / 'vault' / 'source' / 'rss').mkdir(parents=True)
-        for target, attr, value in (
-                (reg, 'DB_PATH', root / 'feeds.db'),
-                (maintenance, 'DATA_DIR', root),
-                (config, 'DB_PATH', root / 'kb.db'),
-                (scanner, 'VAULT_ROOT', root / 'vault'),
-                (extract, 'VAULT_ROOT', root / 'vault')):
-            p = patch.object(target, attr, value)
-            p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=root, vault_root=root / 'vault')
+        box.start(); self.addCleanup(box.stop)
         sub = reg.save_subscription('rss', {'name': '技术博客', 'extract': True,
                                             'url': 'https://b.example.org/feed.xml'})
         key = hashlib.sha256(b'rss:https://b.example.org/1').hexdigest()[:32]
@@ -559,9 +534,8 @@ class ReadOnlyMountTests(OptInCase):
         (2026-10-11 审查实测)。
         跨构建的后果测不了,就把构造钉住。
         """
-        # 这一条要看 `store.connect` 真身怎么开连接,所以绕开脚手架那层替身
         with patch('sqlite3.connect', wraps=sqlite3.connect) as spy:
-            with closing(_real_store_connect(config.DB_PATH)):
+            with closing(store.connect()):
                 pass
         self.assertTrue(spy.call_args.kwargs.get('uri'),
                         f'store.connect 没开 URI 支持:{spy.call_args}')

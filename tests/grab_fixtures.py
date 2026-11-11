@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """手动收录那几组用例共用的夹具(kb/feeds/grab.py + grab_page.py)。
 
-**打桩的那几处就是这一块的全部外部依赖**:临时 feeds.db、临时 kb.db(`_indexed`
-要只读打开它)、临时 vault(导出落盘和「那一篇还在吗」都读它)、维护锁的
-lockfile。少指一个,那一组用例就会去问**生产**那一份,答案跟着本机内容变、而且
-不可重放。
+**这一块的全部外部依赖都在 `config.sandbox` 换出去的那两个目录里**:数据目录下的
+feeds.db、kb.db(`_indexed` 要只读打开它)和维护锁的 lockfile,以及 vault(导出落盘
+和「那一篇还在吗」都读它)。
 
 **判据一律先断言后果**(各组用例共同的方法论):抓不成的那几档都要钉「库里确实
 没有这一条」,而不是只验它抛了异常 —— 空正文一旦落库,`put_items` 的
@@ -25,9 +24,9 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from kb import config, maintenance, pipeline, pipeline_state
+from kb import config, pipeline, pipeline_state
 from kb.collectors import FetchScope
-from kb.feeds import grab, grab_page, registry as reg, sync, x_article
+from kb.feeds import grab, grab_page, registry as reg, x_article
 from kb.feeds.fetching import Response
 from kb.source_types import feed_types
 
@@ -105,20 +104,9 @@ class GrabCase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        # 维护锁的 lockfile 在 DATA_DIR 下:不指到 tmp 的话这些用例会去 flock
-        # 生产那一个(口径同 tests/test_feed_sources.py)。
-        # `config.DB_PATH` 是 `grab_store._indexed` 要只读打开的那个库:不指到 tmp 的话
-        # 「这一篇索引进去了没有」会去问**生产那一个** kb.db —— 答案跟着本机内容
-        # 变,而且这组用例从此不可重放。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(config, 'DB_PATH', self.root / 'kb.db'),
-                  # `_indexed` 要读 vault 里那一篇算 hash:`config.VAULT_ROOT` 和
-                  # 导出用的 `sync.VAULT_ROOT` 各打一次(生产里是同一个值)。
-                  patch.object(config, 'VAULT_ROOT', self.root / 'vault'),
-                  patch.object(sync, 'VAULT_ROOT', self.root / 'vault')):
-            p.start()
-            self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.root / 'vault')
+        box.start()
+        self.addCleanup(box.stop)
         self.state = deepcopy(pipeline_state._state)
         pipeline_state._state.update(running=False, stop_requested=False)
         self.addCleanup(lambda: pipeline_state._state.update(self.state))
@@ -170,7 +158,7 @@ class GrabCase(unittest.TestCase):
 
     def export_vault(self, path: str, text: str = '# A\n\n正文') -> None:
         """假装导出阶段把 vault 里那一篇写了出来(只写文件,不碰索引)。"""
-        full = config.VAULT_ROOT / path
+        full = config.vault_root() / path
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_text(text, encoding='utf-8')
 
@@ -187,7 +175,7 @@ class GrabCase(unittest.TestCase):
         from kb.scanner import file_hash
 
         self.export_vault(path, text)
-        conn = sqlite3.connect(self.root / 'kb.db')
+        conn = sqlite3.connect(config.db_path())
         conn.execute('CREATE TABLE IF NOT EXISTS documents'
                      ' (path TEXT PRIMARY KEY, content_hash TEXT)')
         conn.execute('INSERT INTO documents (path,content_hash) VALUES (?,?)'

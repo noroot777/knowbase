@@ -22,7 +22,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 _TESTS = _ROOT / 'tests'
 # 一个用例"把落盘圈起来了"的三种合法形状(见下面那条用例的 docstring)
 _FENCE_CALL = 'isolate_pipeline_state'
-_FENCE_ATTR = '_STATE_FILE'
+_FENCE_BOX, _FENCE_DIR = 'sandbox', 'data_dir'
 _FINISH = '_end_run'
 
 
@@ -44,17 +44,16 @@ def _finishes_a_round(tree: ast.AST) -> bool:
 
 
 def _fences_itself(tree: ast.AST) -> bool:
-    """自己就地圈了:调 `isolate_pipeline_state(...)`,或者 patch 掉 `_STATE_FILE`。
+    """自己就地圈了:调 `isolate_pipeline_state(...)`,或者 `sandbox(data_dir=...)`。
 
-    patch 那一档按**参数里的字符串**认,不按引号风格 —— 仓库里单双引号混用
-    (`patch.object(pipeline_state, "_STATE_FILE", ...)` 和 `'_STATE_FILE'` 都有),
-    照文本 grep 会漏掉一半。
+    沙箱那一档按**关键字参数**认:只换 vault 根或来源清单的 `sandbox(vault_root=...)`
+    不算 —— 管道那几份落盘在数据目录下,没换数据目录就等于没圈。
     """
     for call in _calls(tree):
         if _name_of(call.func) == _FENCE_CALL:
             return True
-        if _name_of(call.func) in ('object', 'patch') and any(
-                isinstance(a, ast.Constant) and a.value == _FENCE_ATTR for a in call.args):
+        if _name_of(call.func) == _FENCE_BOX and any(
+                k.arg == _FENCE_DIR for k in call.keywords):
             return True
     return False
 
@@ -136,15 +135,14 @@ class PipelinePersistenceFenceTests(unittest.TestCase):
     def test_every_test_that_finishes_a_real_round_fences_its_own_persistence(self):
         """**按结构扫全部用例**:凡是调了真的 `_end_run()`,就得圈住落盘。
 
-        三种合法形状:①就地调 `isolate_pipeline_state(...)`;②就地 patch 掉
-        `_STATE_FILE`(三份落盘都从它派生,圈一个就够);③**继承**一个定义在
-        「自己满足前两条」的模块里的基类(它的 `setUp` 替它圈),**或者继承那种基类的
+        三种合法形状:①就地调 `isolate_pipeline_state(...)`;②就地
+        `config.sandbox(data_dir=...)`(三份落盘都在数据目录下,换掉它就够);
+        ③**继承**一个定义在「自己满足前两条」的模块里的基类(它的 `setUp` 替它圈),**或者继承那种基类的
         子类** —— 第三条认**整条基类链**,不只认一层。
         第三条认的是**继承**,不是"import 过那个夹具" —— 只 import 一个函数
         (`finish_round`)并不会让谁替你圈地,而按 import 放行会把那一档静默漏掉。
         按 AST 认而不是照文本 grep:`_end_run` 这个名字在 mock 里也出现
-        (`patch.object(pipeline_retry, "_end_run")` —— 那是**打掉**它,不是跑它),
-        而引号风格仓库里是混用的。
+        (`patch.object(pipeline_retry, "_end_run")` —— 那是**打掉**它,不是跑它)。
         """
         trees = _parsed()
         fenced = {name for name, tree in trees.items() if _fences_itself(tree)}

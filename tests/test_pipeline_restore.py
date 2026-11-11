@@ -421,8 +421,8 @@ class RestoreTests(HistoryCase):
         「状态暂时无法更新」。**宁可报「尚无运行记录」**:那是实话,下一轮就补回来。
         """
         self.run_round('run-a', 'error', '3 条翻译失败（服务返回 503）')
-        raw = json.loads(state._STATE_FILE.read_text())
-        state._STATE_FILE.write_text(json.dumps(dict(raw, log='管道结束'),
+        raw = json.loads(state._state_file().read_text())
+        state._state_file().write_text(json.dumps(dict(raw, log='管道结束'),
                                                 ensure_ascii=False))
         state._history_file().write_text(json.dumps({'runs': []}, ensure_ascii=False))
         self.assertEqual('管道结束', (state.load_last_run() or {}).get('log'),
@@ -453,8 +453,8 @@ class RestoreTests(HistoryCase):
                'planned_stages': list(state.STAGES), 'crawl_filter': {'channel': 'rss'},
                'stages': {name: {'status': 'ok', 'detail': '完成'} for name in state.STAGES},
                'log': ['[10-14 09:16] 管道结束']}
-        state._STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        state._STATE_FILE.write_text(json.dumps(dict(one, export_filter={}),
+        state._state_file().parent.mkdir(parents=True, exist_ok=True)
+        state._state_file().write_text(json.dumps(dict(one, export_filter={}),
                                                 ensure_ascii=False))
         state._history_file().write_text(json.dumps({'runs': [dict(one)]},
                                                     ensure_ascii=False))
@@ -479,7 +479,7 @@ class RestoreTests(HistoryCase):
         展示,但欠账如实记着、按钮按不下去。**
         """
         self.run_round('run-a', 'error', '3 条翻译失败（服务返回 503）')
-        for path in (state._STATE_FILE, state._history_file()):
+        for path in (state._state_file(), state._history_file()):
             raw = json.loads(path.read_text())
             if 'runs' in raw:
                 raw['runs'] = [dict(one, log='管道结束') for one in raw['runs']]
@@ -556,8 +556,8 @@ class RestoreTests(HistoryCase):
         是假话,而人会据这句话去决定下一步。
         """
         self.run_round('run-a', 'ok', '已保存 95 条')
-        raw = json.loads(state._STATE_FILE.read_text())
-        state._STATE_FILE.write_text(json.dumps(dict(raw, log='管道结束'),
+        raw = json.loads(state._state_file().read_text())
+        state._state_file().write_text(json.dumps(dict(raw, log='管道结束'),
                                                 ensure_ascii=False))
 
         self.restart()

@@ -3,7 +3,7 @@
 
 这件事的难点不在前端那颗按钮。`favorites.path` 原来是
 `NOT NULL REFERENCES documents(path)`,而新加的三个来源**在 documents 里都没有行**:
-日报写在 vault 的 `daily/` 下、那个目录不在任何 `SOURCES.root` 底下(`kb/config.py`);
+日报写在 vault 的 `daily/` 下、那个目录不在任何来源的 `root` 底下(`kb/config.py`);
 问答回答压根不是文件;订阅条目在导出之前只在 feeds.db 里。空串占不了位 —— 空串
 不是 NULL,外键照查,一条 `FOREIGN KEY constraint failed` 就是整条链的终点。
 
@@ -465,8 +465,7 @@ class BrainTests(ApiFixture):
             seen["prompt"] = prompt
             return '{"name":"X"}'
 
-        with mock.patch.object(favbrain, "VAULT_ROOT", self.vault), \
-                mock.patch.object(favbrain.llm, "chat", fake_chat), \
+        with mock.patch.object(favbrain.llm, "chat", fake_chat), \
                 mock.patch.object(favbrain.llm, "get_fav_model", lambda: "stub"):
             favbrain.extract_action(fid)
         self.assertIn("正文里有一句很特别的话", seen["prompt"])

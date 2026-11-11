@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from kb import config
 from kb.collectors import FetchScope
 from kb.feeds import registry as reg, sync, x_channels, x_feedgrab
 from tests.test_x_channels import ChannelBase
@@ -173,7 +174,7 @@ class FeedgrabRound(ChannelBase):
         super().setUp()
         # 登录态的便宜判据(`readiness`):sessions 目录里有过 twitter 的文件。
         # 不摆上的话整轮会被记成"待配置"、一条订阅都不取。
-        sessions = x_channels.FEEDGRAB_HOME / 'sessions'
+        sessions = x_channels.feedgrab_home() / 'sessions'
         sessions.mkdir(parents=True, exist_ok=True)
         (sessions / 'twitter_cookies.json').write_text('{}')
 
@@ -240,7 +241,7 @@ class RealOutputTreeTests(FeedgrabRound):
             reg.subscription('social', s['id']), x_channels.FEEDGRAB))
         # 知识库这一侧:导出之后 vault 里真有这篇。
         sync.export('social')
-        mds = list((sync.VAULT_ROOT).rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         self.assertIn('status_author 子目录', mds[0].read_text(encoding='utf-8'))
 
@@ -470,9 +471,9 @@ class LoginCommandTests(ChannelBase):
         self.assertIn(f'{shlex.quote(str(exe))} login twitter', cmd)
 
     def test_the_data_dir_survives_the_shell_even_with_spaces_in_it(self):
-        home = self.root / 'kb data' / 'feedgrab home'
-        with patch.object(x_channels, 'FEEDGRAB_HOME', home), \
+        with config.sandbox(data_dir=self.root / 'kb data'), \
                 patch('shutil.which', return_value=None):
+            home = x_channels.feedgrab_home()
             cmd = self.command(x_feedgrab_bin=str(self.stub(home)))
         proc = self.shell(cmd)
         # 不 quote 的话 shell 会把带空格的路径拆成两段:这里比的是假 CLI

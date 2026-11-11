@@ -92,9 +92,6 @@
 ### 测试
 
 - 回归 `tests/test_extract_optin.py`;前端在 `tests/test_fulltext_browser.py` → `tests/fulltext_probe.mjs`。
-- **脚手架 `OptInCase` 把 `store.connect` 整个换成指向临时库的替身。** 它的默认参数 `db_path=DB_PATH` 在函数定义时就
-  绑死了生产路径,而 `_extract_pass` / `_extract_one` 里是裸调 `store.connect()` —— 只 patch `config.DB_PATH` 的话,走进
-  管道那几步的用例读的是生产 kb.db(口径同 `tests/test_extract_no_body.py`)。
 - **摆 feeds 来源的既有夹具要跟这道闸对齐**,否则红出来指向的地方和它们要钉的事无关:`tests/test_extract_no_body.py`
   摆的是 `dr-gzh`(非 feeds 来源),别改回 `source/rss/*`;`tests/test_feed_fulltext.py` 的 `FullTextCase`、
   `tests/feed_trim_fixture.py` 的 `sub()` 建的 rss 订阅带 `extract: True`;`tests/test_feed_sources.py` 钉住的 stages

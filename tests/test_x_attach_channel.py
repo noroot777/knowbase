@@ -170,7 +170,7 @@ class DispatchTests(ChannelBase):
         """独立 profile 那条有一道「SingletonLock 还在 = 登录窗口开着」的前置
         检查。它对这一档毫无意义(我们压根不用那个 profile),拿它把这一档拦下
         就是让「登录窗口忘了关」把日常浏览器那条路一起堵掉。"""
-        profile = x_channels.BROWSER_PROFILE
+        profile = x_channels.browser_profile()
         profile.mkdir(parents=True, exist_ok=True)
         (profile / 'SingletonLock').write_text('x', 'utf-8')
         with patch.object(cdp_attach, 'discover', return_value=None):

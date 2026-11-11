@@ -4,12 +4,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import daily
+from kb import config
 from kb.daily_materials import material_view
 from kb.scanner import parse_frontmatter
 from kb.web import daily_api
@@ -41,7 +40,7 @@ class MaterialNumberTests(unittest.TestCase):
                 (reports / f'{date}.md').write_text(text, encoding='utf-8')
             app = FastAPI()
             app.include_router(daily_api.router)
-            with patch.object(daily, 'VAULT_ROOT', root), TestClient(
+            with config.sandbox(vault_root=root), TestClient(
                 app, raise_server_exceptions=False
             ) as client:
                 for date, text in originals.items():

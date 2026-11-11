@@ -28,8 +28,7 @@
 - **不会抱死**:这是唯一一把跨进程维护锁,没有任何路径持着它再去取别的锁;同线程重入直接放行(flock 认的是
   open file description)。锁的是 `data/` 下**单独的 lockfile**,只创建不删除;**文件名沿用 `feeds-trim.lock`**,
   改名等于在升级窗口里让两个持锁者同时写。
-- **测试里必须把 `maintenance.DATA_DIR` 指到 tmp**(`tests/feed_trim_fixture.py`,以及会真走 `sync.export` 的
-  那几个测试)—— 不指的话会去 flock **生产**那个 lockfile,被 kb-web 正在跑的索引挂住几分钟。
+- **锁文件跟着 `config.data_dir()` 走**,测试隔离它和隔离别的数据是同一个 `config.sandbox`(见 `data-paths.md`)。
 
 ### 等锁:上限、出声、停止
 
@@ -154,9 +153,8 @@
   按落库那份判定归一化,规则和索引同一份**(`store.promo_tag_wanted`:hard 该有、none/soft 该没有、还没判过
   `''` 就跟着文件)。那条规则有**两份实现**(纯函数 + `_align_promo_tag` 的两句 SQL),有一条回归真跑
   `upsert_document` 和纯函数对账。
-- **来源名按路径推**(`source_name_of`:`source/<name>/...`),**不去遍历 `config.SOURCES` 比 root**(那张表在
-  模块加载时把 root 算死了,夹具打桩 `VAULT_ROOT` 之后全部失配、判据退化成「永远不一致」)。路径不是那个形状
-  时退回库里那个值。`scanner.doc_from_text` 因此接受 `rel_path`。
+- **来源名按路径推**(`source_name_of`:`source/<name>/...`),路径不是那个形状时退回库里那个值。
+  `scanner.doc_from_text` 接受调用方手里的 `rel_path`,不自己再算一遍。
 
 ### 回归怎么写
 
@@ -164,7 +162,7 @@
   `tests/feed_trim_fixture.py`);登记那一层 `tests/test_doc_rewrite.py`、`test_doc_rewrite_tags.py`、
   `test_doc_rewrite_derived.py`、`test_doc_rewrite_roster.py`(摆盘 `tests/doc_rewrite_fixture.py`)。
 - **末态断言排在过程观察之前**(只验「锁取了没有」,一个什么都没防住的实现也能全绿);竞态里清理抛的异常要
-  收下来记成一个值。**被 race 的线程必须在打桩还生效的时候跑完**,否则回写读的是生产 `VAULT_ROOT`。
+  收下来记成一个值。**被 race 的线程必须在沙箱还生效的时候跑完**,否则回写读的是真实 vault。
 - **①② 互为备份,想分辨哪一道还在取决于注入时点**:外来进程插在写回之后,① 拦;插在写入函数读文件之前,
   只有 ② 拦得住。**两种时点各要有一组**(`rival_slips_in_after_the_main_writeback` /
   `rival_slips_in_before_the_main_writeback_reads`)。①-独有那一档的摆盘要挑索引压根不读的 frontmatter 键

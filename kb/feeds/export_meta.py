@@ -7,7 +7,7 @@
 注释、`docs/decisions/translate.md` 和回归里按名字的指向)照旧成立。
 
 两个零件都**不读模块全局**:`_kept_meta` 收一个 path,`_new_failures` 收调用方的
-连接和 SQL 片段 —— 所以搬家不会动到任何打桩点(`sync.VAULT_ROOT` 那一类)。
+连接和 SQL 片段。
 """
 from __future__ import annotations
 

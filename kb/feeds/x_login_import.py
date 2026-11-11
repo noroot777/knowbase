@@ -55,7 +55,7 @@ Chrome 会改写它(实测把有效期削到 400 天)、站点在验证期间也
 看到的是一句关于已经不存在的那份登录态的话。
 
 **cookie 会过期,所以这件事要能反复做。** 整条流程幂等(`Storage.setCookies` 按
-name+domain+path 覆盖),界面上那颗按钮按一次就重做一遍;什么时候搬的留在 `LEDGER`
+name+domain+path 覆盖),界面上那颗按钮按一次就重做一遍;什么时候搬的留在 `ledger()`
 里、面板显示它 —— **但「还能不能用」不许据它回答**:cookie 过期在文件上看不出来
 (口径同 `x_channels.readiness` 那条),那是「检查连接」的事。
 """
@@ -70,8 +70,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from kb import filelock
-from kb.config import (DATA_DIR, ScheduleUnreadable, read_config_file,
-                       write_config_file)
+from kb import config
+from kb.config import ScheduleUnreadable, read_config_file, write_config_file
 from kb.feeds.x_cdp import CdpError
 # 文案层(结论码 → 人话)拆在隔壁,见那个模块的注释。**用 `from` 导入** ——
 # 测试对 `_detail` 一类打桩时改的是这里这张名字表,照旧生效。
@@ -113,7 +113,10 @@ ESSENTIAL = ('auth_token', 'ct0')
 _PARAMS = ('name', 'value', 'domain', 'path', 'secure', 'httpOnly', 'sameSite',
            'partitionKey')
 #: 什么时候搬的。**它只回答「什么时候」,不回答「还能不能用」**(见模块注释)。
-LEDGER = DATA_DIR / 'x-login-import.json'
+def ledger() -> Path:
+    return config.data_dir() / 'x-login-import.json'
+
+
 _SHANGHAI = ZoneInfo('Asia/Shanghai')
 #: 读 cookie 那一下的上限。一条命令,本机 loopback,慢只可能是浏览器卡住。
 _READ_TIMEOUT = 30.0
@@ -496,7 +499,7 @@ def _installing(profile: str):
     压根不存在的窗口,然后反复点那颗按钮(而每一次都白弹一个授权窗)。原来这几档
     直接把 `OSError` 抛给接口,最终只落成一个 500,连原因都看不到。
     """
-    path = Path(str(LEDGER) + '.lock')
+    path = Path(str(ledger()) + '.lock')
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -542,7 +545,7 @@ def _write_ledger(verdict: str, count: int, names: list[str]) -> str:
     加密库里;落进一份明文 JSON 等于把这个功能防的事自己做一遍。
     """
     try:
-        write_config_file(LEDGER, {
+        write_config_file(ledger(), {
             'at': datetime.now(_SHANGHAI).strftime('%Y-%m-%d %H:%M:%S'),
             'verdict': verdict, 'cookies': count, 'names': sorted(names)})
     except OSError as e:
@@ -560,7 +563,7 @@ def state() -> dict:
       结论(口径同 `config.read_config_file`)。
     """
     try:
-        data = read_config_file(LEDGER, '登录态导入记录')
+        data = read_config_file(ledger(), '登录态导入记录')
     except ScheduleUnreadable as e:
         return {'known': False, 'problem': str(e)}
     count = data.get('cookies')

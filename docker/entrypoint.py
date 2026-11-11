@@ -7,8 +7,8 @@ import tempfile
 
 
 def main():
-    from kb.config import DATA_DIR, VAULT_ROOT
-    paths = (DATA_DIR, VAULT_ROOT,
+    from kb import config
+    paths = (config.data_dir(), config.vault_root(),
              Path(os.environ.get('KB_COLLECTOR_DIR', '/app/collector')) / 'data',
              Path(os.environ.get('HF_HOME', '/home/kb/.cache/huggingface')))
     for path in paths:

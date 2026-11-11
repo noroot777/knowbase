@@ -39,7 +39,7 @@ from kb.pipeline_merge import _merge_runs
 # 落盘会失败(满盘、权限、目录没了),而「写成不成功」答不了「本进程这一批有没有出过
 # 那条失败」—— 所以汇总照旧当权威,与写成不成功无关。
 _aggregate: dict | None = None
-# 它是**某一个**状态文件的汇总。`_STATE_FILE` 被改指向别处(切数据目录、测试打桩)
+# 它是**某一个**状态文件的汇总。`_state_file()` 被改指向别处(切数据目录、测试打桩)
 # 时它说的不是同一个库,一律作废,改认 `_state` / 磁盘那一份。
 _aggregate_file = None
 # 这一份权威**实际合并了哪几轮**。**「权威位上有东西」证明不了「它覆盖了整批」** ——
@@ -60,7 +60,7 @@ def _remember_aggregate(payload: dict | None, covers: Iterable[str] = ()) -> Non
     """
     global _aggregate, _aggregate_file, _covered
     _aggregate = deepcopy(payload) if payload else None
-    _aggregate_file = ps._STATE_FILE
+    _aggregate_file = ps._state_file()
     _covered = frozenset(covers) if payload else frozenset()
 
 
@@ -74,7 +74,7 @@ def _batch_round_ids() -> set[str]:
 
 
 def _batch_aggregate() -> dict | None:
-    return _aggregate if _aggregate_file == ps._STATE_FILE else None
+    return _aggregate if _aggregate_file == ps._state_file() else None
 
 
 def _aggregate_covers() -> frozenset[str]:
@@ -83,9 +83,9 @@ def _aggregate_covers() -> frozenset[str]:
     历史那边据此顶掉那几轮各自留下的行(`pipeline_state._save_history`)。**只有
     真的合并过的那几轮算**:独立的一轮、以及发布被拒之后写下的那份局部结果都没合并
     过任何人,拿「权威位非空」当「覆盖了整批」的证明,前几轮那几条历史就被删掉了,
-    而那是它们唯一的副本。`_STATE_FILE` 指向别处时同 `_batch_aggregate`,一律作废。
+    而那是它们唯一的副本。`_state_file()` 指向别处时同 `_batch_aggregate`,一律作废。
     """
-    return _covered if _aggregate_file == ps._STATE_FILE else frozenset()
+    return _covered if _aggregate_file == ps._state_file() else frozenset()
 
 
 # 本进程**上一轮**收尾的身份。在 `_end_run` 的收尾处记,所以 `_publish_in_batch`
@@ -96,12 +96,12 @@ _last_settled_file = None
 
 def _remember_settled(run_id: str) -> None:
     global _last_settled, _last_settled_file
-    _last_settled, _last_settled_file = run_id, ps._STATE_FILE
+    _last_settled, _last_settled_file = run_id, ps._state_file()
 
 
 def latest_run_id() -> str:
     """本进程上一轮收尾的身份。空串 = 这个进程还没见过任何一轮收尾(或者换库了)。"""
-    return _last_settled if _last_settled_file == ps._STATE_FILE else ""
+    return _last_settled if _last_settled_file == ps._state_file() else ""
 
 
 def _with_persist_issue(payload: dict, issue: str) -> dict:

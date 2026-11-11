@@ -80,7 +80,7 @@ class ReadIsolationTests(IsolationFixture):
         self.prepare()
         self.stage([self.entry(truncated=True)])
         store.save_metrics(reg.now(), {'channel': 'browser'})
-        writer = sqlite3.connect(reg.DB_PATH, timeout=0)
+        writer = sqlite3.connect(reg.db_path(), timeout=0)
         self.addCleanup(writer.close)
         writer.execute('BEGIN IMMEDIATE')
         self.assertTrue(store.progress(self.source))

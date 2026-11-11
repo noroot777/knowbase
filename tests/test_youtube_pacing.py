@@ -18,6 +18,7 @@
 的区间只有几微秒、照样不重叠),「歇了几拍」**数次数不量总耗时**(毫秒级预算遇上机器忙
 就是随机红)。
 """
+import threading
 import time
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -69,7 +70,13 @@ class DiscoveryPacing(YouTubeFixture):
         """跑一轮。**默认把歇那一拍打桩成「记一笔」**:次数和时机不该受机器负载影响
         (真睡的判据只留给专门量间隔那一条)。`stop_at='beat'` 模拟歇着的那一秒里人点了停止。
         """
+        caller = threading.get_ident()
+
         def beat(seconds):
+            # 桩换掉的是全局 `time.sleep`:进程里别的线程(kb.server 起的定时线程)也会调到它,
+            # 那些照旧真睡 —— 记进来会灌满 beats,不睡会让那个线程空转。
+            if threading.get_ident() != caller:
+                return _DWELL_SLEEP(seconds)
             self.beats.append(seconds)
             if stop_at == 'beat':
                 ps._state['stop_requested'] = True
@@ -78,7 +85,6 @@ class DiscoveryPacing(YouTubeFixture):
             stack.enter_context(patch.object(collector, 'DISCOVERY_SPACING', SPACING))
             stack.enter_context(patch.object(discovery, 'fetch', side_effect=fetch))
             if not real_sleep:
-                # 打桩的是 `collector` 看见的那个 `time.sleep`;这一段里只有被测代码在跑。
                 stack.enter_context(patch.object(collector.time, 'sleep', side_effect=beat))
             return collector.collect(scope or FetchScope())
 

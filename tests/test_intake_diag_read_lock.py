@@ -58,7 +58,7 @@ class ReadsDoNotQueueForTheWriterLockTests(DiagCase):
         self.seed()
 
     def hold_writer(self):
-        writer = sqlite3.connect(reg.DB_PATH, timeout=0, isolation_level=None)
+        writer = sqlite3.connect(reg.db_path(), timeout=0, isolation_level=None)
         writer.execute('BEGIN IMMEDIATE')
         writer.execute("UPDATE feed_meta SET value=value WHERE key='defaults-rev'")
         self.addCleanup(writer.close)       # 关连接即回滚,读那一侧随之放行
@@ -96,13 +96,13 @@ class ReadOnlyPathMigratesFirstTests(DiagCase):
         with reg.db() as c:
             c.execute('DROP TABLE feed_item_shelf')
             c.execute('ALTER TABLE feed_items DROP COLUMN fulltext_hold')
-        old = reg.DB_PATH.read_bytes()
-        for path in (reg.DB_PATH, *reg.DB_PATH.parent.glob('feeds.db-*')):
+        old = reg.db_path().read_bytes()
+        for path in (reg.db_path(), *reg.db_path().parent.glob('feeds.db-*')):
             path.unlink()
-        reg.DB_PATH.write_bytes(old)
+        reg.db_path().write_bytes(old)
 
     def hold_writer(self):
-        writer = sqlite3.connect(reg.DB_PATH, timeout=0, isolation_level=None)
+        writer = sqlite3.connect(reg.db_path(), timeout=0, isolation_level=None)
         writer.execute('BEGIN IMMEDIATE')
         self.addCleanup(writer.close)
         return writer
@@ -143,7 +143,7 @@ class ReadOnlyPathMigratesFirstTests(DiagCase):
         self.old_store()
         read_ready._expected(reg._build)        # 内存里那份比对标准先建好,不算进等待
         real = sqlite3.connect
-        first = real(reg.DB_PATH, timeout=0, isolation_level=None,
+        first = real(reg.db_path(), timeout=0, isolation_level=None,
                          check_same_thread=False)   # 由别的线程到点关掉
         first.execute('BEGIN IMMEDIATE')
         self.addCleanup(first.close)
@@ -158,7 +158,7 @@ class ReadOnlyPathMigratesFirstTests(DiagCase):
             """迁移那条连接刚过第一个争锁点:放第二个写入方进来抢,抢到就握 2 秒。"""
             released.set()
             try:
-                other = real(reg.DB_PATH, timeout=0, isolation_level=None,
+                other = real(reg.db_path(), timeout=0, isolation_level=None,
                              check_same_thread=False)   # 由别的线程到点关掉
                 other.execute('BEGIN IMMEDIATE')
             except sqlite3.OperationalError:

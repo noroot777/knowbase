@@ -12,11 +12,9 @@ from __future__ import annotations
 import threading
 import time
 import unittest
-from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
-from kb import maintenance
+from kb import config
 from kb.feeds import x_intake_store as store
 from kb.maintenance import LockBusy, maintenance_lock
 
@@ -27,7 +25,7 @@ class BoundedLockTest(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        data = patch.object(maintenance, 'DATA_DIR', Path(temp.name))
+        data = config.sandbox(data_dir=temp.name)
         data.start()
         self.addCleanup(data.stop)
 

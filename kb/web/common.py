@@ -11,13 +11,15 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from kb.config import VAULT_ROOT, ScheduleUnreadable
+from kb import config
+from kb.config import ScheduleUnreadable
 from kb.scanner import body_version, file_hash, read_md_text
 
 _STATIC = Path(__file__).resolve().parent.parent / "static"
 
 # obsidian://open 深链需要 vault 名(obs 目录名)
-VAULT_NAME = VAULT_ROOT.name
+def vault_name() -> str:
+    return config.vault_root().name
 
 
 def now() -> str:
@@ -39,7 +41,7 @@ def read_doc_text(path: str) -> str:
     这一道的事故形态在 `docs/decisions/fav-snippets.md`(硬约束一节)。
     """
     try:
-        return read_md_text(VAULT_ROOT / path)
+        return read_md_text(config.vault_root() / path)
     except FileNotFoundError:
         raise HTTPException(404, "文件不在了(可能已移动)")
     except OSError as e:
@@ -70,7 +72,7 @@ def indexed_doc_version(path: str, indexed_hash: str) -> str:
     if not path or not indexed_hash:
         return ""
     try:
-        text = read_md_text(VAULT_ROOT / path)
+        text = read_md_text(config.vault_root() / path)
     except OSError:
         return ""
     return body_version(text) if file_hash(text) == indexed_hash else ""

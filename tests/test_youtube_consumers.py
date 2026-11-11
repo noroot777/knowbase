@@ -1,7 +1,6 @@
 import json
 from unittest.mock import patch
 
-from kb import config
 from kb.collectors import FetchScope
 from kb.feeds import exclusion, registry as reg, sync
 from kb.youtube import collector, discovery, media, notes, products, storage
@@ -69,9 +68,7 @@ class YouTubeConsumers(YouTubeFixture):
     def test_permanent_exclusion_does_not_repair_a_missing_membership(self):
         self.publish()
         key = reg.item_key('youtube', self.entry_value['url'])
-        with patch.object(config, 'DB_PATH', self.root / 'kb.db'), \
-                patch.object(config, 'VAULT_ROOT', self.root / 'vault'):
-            exclusion.drop_item('youtube', {'id': key, 'link': self.entry_value['url']})
+        exclusion.drop_item('youtube', {'id': key, 'link': self.entry_value['url']})
         self.assertEqual([], storage.ready(self.source))
         self.collect()
         self.assertEqual(0, reg.items('youtube')['total'])

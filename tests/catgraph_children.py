@@ -2,8 +2,8 @@
 """`test_catgraph_concurrent` 用来做受控交错的四个**真子进程**模板。
 
 拆出来只因为那个测试文件越过了 700 行上限,而这一块最独立:纯模板字符串,
-没有模块级可变状态,也没有被测试改写的模块变量(那种搬走之后
-`X.CACHE_DIR = tmp` 只改到一份副本,理由同 `scripts/wiki/taxo_tables.py`)。
+没有模块级可变状态,也没有被测试改写的模块变量。每个模板开头用
+`config.sandbox(data_dir=...)` 把归类缓存指到调用方给的目录。
 每个模板都用 `.format(repo=...)` 填仓库路径,所以正文里的花括号都是双写的。
 
 - `CHILD`        普通 writer:写完页面停在标记文件上,等 go 才继续。
@@ -21,7 +21,8 @@ REPO = Path({repo!r})
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 import build_catgraph as B, taxonomy as T
-T.CACHE_DIR = Path(sys.argv[3])
+from kb import config
+config.sandbox(data_dir=Path(sys.argv[3])).start()
 code, n, out_dir = sys.argv[1], int(sys.argv[2]), Path(sys.argv[4])
 pause_at, go = Path(sys.argv[5]), Path(sys.argv[6])
 
@@ -63,7 +64,8 @@ REPO = Path({repo!r})
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 import build_catgraph as B, taxonomy as T
-T.CACHE_DIR = Path(sys.argv[2])
+from kb import config
+config.sandbox(data_dir=Path(sys.argv[2])).start()
 code, out_dir = sys.argv[1], Path(sys.argv[3])
 ready, go, asked = Path(sys.argv[4]), Path(sys.argv[5]), Path(sys.argv[6])
 crash = sys.argv[7] == "1"
@@ -107,7 +109,8 @@ REPO = Path({repo!r})
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 import build_catgraph as B, taxonomy as T
-T.CACHE_DIR = Path(sys.argv[3])
+from kb import config
+config.sandbox(data_dir=Path(sys.argv[3])).start()
 code, n, out_dir = sys.argv[1], int(sys.argv[2]), Path(sys.argv[4])
 ready, go = Path(sys.argv[5]), Path(sys.argv[6])
 use_llm = sys.argv[7] == "1"
@@ -167,7 +170,8 @@ REPO = Path({repo!r})
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 import build_catgraph as B, taxonomy as T
-T.CACHE_DIR = Path(sys.argv[3])
+from kb import config
+config.sandbox(data_dir=Path(sys.argv[3])).start()
 norm, code, out_dir = sys.argv[1], sys.argv[2], Path(sys.argv[4])
 ready, go = Path(sys.argv[5]), Path(sys.argv[6])
 hold, hold_go = Path(sys.argv[7]), Path(sys.argv[8])

@@ -7,8 +7,7 @@
 
 `taxonomy` 把这几个名字原样 import 过去,所以测试里那句 `T._llm = fake` 照旧有效
 (`classify` 是按 taxonomy 的模块全局去找 `_llm` / `_parse` / `default_model` 的,
-打桩打在哪个模块上就用哪个)。**这也是 `CACHE_DIR` 这类被测试改写的模块变量不能
-这么搬的原因**:那种搬走之后 `T.CACHE_DIR = tmp` 只改到一份副本。
+打桩打在哪个模块上就用哪个)。
 """
 from __future__ import annotations
 

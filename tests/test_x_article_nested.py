@@ -40,6 +40,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from kb import config
 from kb.feeds import sync, x_article
 from kb.feeds.x_article import lead_text, needs_article
 from tests.test_x_article import OLD_WATER
@@ -227,7 +228,7 @@ class ShareQueryValueTests(FeedgrabRound):
         self.assertEqual(1, len(calls.urls), '只该为自己那条地址问一次')
 
         sync.export('social')
-        mds = list(sync.VAULT_ROOT.rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         md = mds[0].read_text(encoding='utf-8')
         self.assertIn(ref, md, '导出的 md 里那条分享地址也被剪断了')

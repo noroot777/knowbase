@@ -26,7 +26,7 @@ from unittest.mock import patch
 
 import httpx
 
-from kb import llm
+from kb import config, llm
 from kb.feeds import egress, fetching, resolve
 
 DOH = 'https://doh.example/dns-query'
@@ -36,9 +36,9 @@ class EgressBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        orig = llm._SECRETS_PATH
-        llm._SECRETS_PATH = Path(self.tmp.name) / 'secrets.json'
-        self.addCleanup(lambda: setattr(llm, '_SECRETS_PATH', orig))
+        box = config.sandbox(data_dir=Path(self.tmp.name))
+        box.start()
+        self.addCleanup(box.stop)
         resolve.forget()
         self.addCleanup(resolve.forget)
         # 开发机上这几个本来就 export 着,得先清干净,不然「设置为空」那一格测不准
@@ -49,7 +49,7 @@ class EgressBase(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def stored(self, **fields):
-        llm._SECRETS_PATH.write_text(json.dumps({egress.SECTION: fields}), encoding='utf-8')
+        llm._secrets_path().write_text(json.dumps({egress.SECTION: fields}), encoding='utf-8')
 
 
 class PrecedenceTests(EgressBase):
@@ -93,7 +93,7 @@ class PrecedenceTests(EgressBase):
         with patch.dict(os.environ, {egress.ENV_ENDPOINT: 'https://from-env.example/q'}):
             self.assertEqual('https://from-env.example/q', egress.endpoint())
         self.assertNotIn(egress.SECTION,
-                         json.loads(llm._SECRETS_PATH.read_text(encoding='utf-8')))
+                         json.loads(llm._secrets_path().read_text(encoding='utf-8')))
 
 
 class TakesEffectTests(EgressBase):
@@ -257,7 +257,7 @@ class ValidationTests(EgressBase):
             with self.subTest(why=why):
                 with self.assertRaises(egress.BadValue):
                     egress.save(endpoint_url, seconds, proxy_url)
-                self.assertFalse(llm._SECRETS_PATH.exists(), f'{why}:坏值写进盘了')
+                self.assertFalse(llm._secrets_path().exists(), f'{why}:坏值写进盘了')
 
     def test_socks_proxies_are_allowed(self):
         """反过来钉一边:别把 socks5 一起拒了。"""
@@ -401,7 +401,7 @@ class UrlShapeTests(EgressBase):
                         egress.save(*args)
                     self.assertEqual(field, caught.exception.field,
                                      '报错没说是哪个输入框,面板只能飘个 toast')
-                    self.assertFalse(llm._SECRETS_PATH.exists(), '坏值写进盘了')
+                    self.assertFalse(llm._secrets_path().exists(), '坏值写进盘了')
 
     def test_the_panel_can_still_be_opened_on_junk_that_is_already_stored(self):
         """**反过来钉一边,而且是最要紧的那一边**:`check_url` 是这一轮才加的,存量里
@@ -492,7 +492,7 @@ class FallbackWriteBackTests(EgressBase):
         egress.save(DOH, shown['seconds'], shown['proxy'])   # 页面原样交回来
         self.assertEqual('http://me:s3cret@127.0.0.1:7897', egress.proxy())
         self.assertEqual('env', egress.source('proxy'), '环境变量那份被复制进设置了')
-        stored = json.loads(llm._SECRETS_PATH.read_text(encoding='utf-8'))
+        stored = json.loads(llm._secrets_path().read_text(encoding='utf-8'))
         self.assertEqual({'endpoint': DOH}, stored[egress.SECTION])
 
     def test_a_real_edit_of_an_env_proxy_does_land_in_settings(self):
@@ -508,7 +508,7 @@ class FallbackWriteBackTests(EgressBase):
         with self.assertRaises(egress.BadValue) as caught:
             egress.save('', '', f'http://me:{egress.MASK}@127.0.0.1:7897')
         self.assertEqual('proxy', caught.exception.field)
-        self.assertFalse(llm._SECRETS_PATH.exists())
+        self.assertFalse(llm._secrets_path().exists())
 
     def test_an_env_proxy_is_left_to_trust_env_so_no_proxy_still_works(self):
         """`client_kwargs` 对两个来源**刻意**不一样,这一条把理由钉住:显式 `proxy=`

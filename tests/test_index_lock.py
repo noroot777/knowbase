@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from kb import cli, embedder, maintenance, pipeline_stages, scanner, store
+from kb import cli, config, embedder, maintenance, pipeline_stages, scanner, store
 from kb import pipeline_wiki_stages as wiki_stages
 from kb.config import EMBEDDING_DIM, Source
 from kb.feeds import sync
@@ -63,9 +63,8 @@ REPO = str(Path(__file__).resolve().parent.parent)
 class IndexLockTests(TrimFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        for p in (patch.object(scanner, 'VAULT_ROOT', self.vault),
-                  patch.object(scanner, 'SOURCES',
-                               [Source(name='rss', root=self.vault / 'source' / 'rss')]),
+        for p in (config.sandbox(sources=[
+                      Source(name='rss', root=self.vault / 'source' / 'rss')]),
                   # 向量编码不在这几条用例的射程里(它在锁内的理由见 kb.maintenance),
                   # 真跑会去加载 bge-m3。
                   patch.object(embedder, 'embed_pending_chunks', lambda *a: 0)):
@@ -91,7 +90,7 @@ class IndexLockTests(TrimFixture, unittest.TestCase):
 
     def seed(self, source, entry=None):
         item = super().seed(source, entry)
-        doc = scanner._doc_from_file(self.vault / item['path'], scanner.SOURCES[0])
+        doc = scanner._doc_from_file(self.vault / item['path'], config.sources()[0])
         conn = store.connect()
         try:
             self.assertTrue(store.observed_document_is_current(conn, doc))

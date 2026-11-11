@@ -29,14 +29,13 @@ from pathlib import Path
 from threading import RLock
 
 REPO = Path(__file__).resolve().parents[2]
-CACHE_DIR = Path(os.environ.get("KB_DATA_DIR") or REPO / "data").expanduser()
 
 # 文件锁走 kb.filelock(口径只有一份,见那个模块的头:Windows 上没有 fcntl)。
 # sys.path 的写法跟同目录的 graph_data / taxo_llm 一致 —— 这个包是按脚本跑的,
 # repo 根不一定在路径上。
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from kb import filelock  # noqa: E402
+from kb import config, filelock  # noqa: E402
 
 
 # 分类表(Cat / Taxonomy / PROJECTS / SKILLS)搬到了 taxo_tables.py:这个文件
@@ -55,7 +54,7 @@ _io_lock = RLock()
 
 
 def cache_path(taxo: Taxonomy) -> Path:
-    return CACHE_DIR / f"taxonomy_{taxo.key}.json"
+    return config.data_dir() / f"taxonomy_{taxo.key}.json"
 
 
 def staging_path(taxo: Taxonomy) -> Path:
@@ -68,17 +67,17 @@ def staging_path(taxo: Taxonomy) -> Path:
     东西撤不回来,下一轮全命中坏缓存、不再问模型,流水线自己爬不出来
     (2026-09-22 第 6 轮审查发现)。
     """
-    return CACHE_DIR / f"taxonomy_{taxo.key}.staging.json"
+    return config.data_dir() / f"taxonomy_{taxo.key}.staging.json"
 
 
 @contextmanager
 def _flock(name: str):
-    """CACHE_DIR 下一把跨进程独占锁。锁的是**单独的 lockfile**,不是缓存或页面
+    """数据目录下一把跨进程独占锁。锁的是**单独的 lockfile**,不是缓存或页面
     本身:那两个都是 rename 换文件,锁着的 inode 会被换走;lockfile 也只创建不
     删除,unlink 会让「A 持锁 → B 删文件 → C 新建再持锁」出现两个持锁者
     (和 secrets.json 那把锁同一套理由)。"""
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    p = CACHE_DIR / name
+    config.data_dir().mkdir(parents=True, exist_ok=True)
+    p = config.data_dir() / name
 
     with _io_lock:                       # 同进程内的并发先在这儿排队
         fh = p.open("a+")
@@ -121,7 +120,7 @@ def stage_lock(taxo: Taxonomy):
 
 
 def gen_path(taxo: Taxonomy) -> Path:
-    return CACHE_DIR / f"taxonomy_{taxo.key}.gen"
+    return config.data_dir() / f"taxonomy_{taxo.key}.gen"
 
 
 class GenUnreadable(OSError):

@@ -105,7 +105,7 @@
   不排掉就往数组里塞一个 null,而前端拿它当 Set 的成员比对每张搜索卡片。
 - **列表排序是 `created_at DESC, f.id DESC`,`id` 那一半不能少。** `created_at` 只到秒(`kb/web/common.py`
   的 `now()`),同一段正文上连着收几句时同秒落库,排序就成了未定义。
-- **`_read_body` 对空 path 直接回空串。** `VAULT_ROOT / None` 是 TypeError,会把整条行动卡打掉(后台线程,
+- **`_read_body` 对空 path 直接回空串。** `vault_root() / None` 是 TypeError,会把整条行动卡打掉(后台线程,
   屏幕上只表现为「这一条永远只有引文」)。
 - **出处那一行只替不是知识库文章的那几类说话**(`fav_view.js` 的 `favWhere`):日报、问答、没导出的订阅条目
   的 `d.source` 是 NULL,不替它们说卡片上就是「其他来源」。**反过来 doc 不单独标**(它占绝大多数,标了什么也
@@ -483,8 +483,8 @@
 - **沙箱那几条路由(`/__snip__/touch`、`drop`、`swap-after-read`、`unreadable`)一个响应都不伪造**,只真改
   盘上那个文件、把「什么时候改」摆成确定的时序。假问答流(`_stub_stream`)不连网、不调模型。
 - **夹具要照着真实起始态摆成 WAL**:非 WAL 的库被多个连接同时 `PRAGMA journal_mode = WAL` 会撞锁且不走
-  `busy_timeout`,并发用例测到的就成了「转 WAL」。**把维护锁的目录也指到临时目录**(`maintenance.DATA_DIR`),
-  不然真同步拿着仓库 `data/` 那把锁时用例红成 503;**不碰 `KB_DATA_DIR`**(整组测试共用)。
+  `busy_timeout`,并发用例测到的就成了「转 WAL」。数据目录走 `config.sandbox`(维护锁跟着它走),
+  不然真同步拿着仓库 `data/` 那把锁时用例红成 503;**不改 `KB_DATA_DIR` 环境变量**(整组测试共用)。
 - **探针先等 `workspaceLocated` 再驱动标签页**;保存那一步确认库里真落了一条、没落就重选(`snipUntilSaved`,
   最多三次,都落不下照旧记红)。
 - **几条容易写成不敏感的绿**:半个字要按线上形态发(JSON 里的 `\ud83d` 转义,测试客户端的 `json=` 在客户端

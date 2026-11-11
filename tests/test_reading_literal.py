@@ -111,26 +111,21 @@ class DocPageOriginLinkTests(unittest.TestCase):
     """
 
     def setUp(self):
-        from unittest.mock import patch
-
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
-        from kb import store
+        from kb import config, store
         from kb.web import pages
 
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.vault = root / "vault"
-        db = root / "kb.db"
-        connect = store.connect
-        self.conn = connect(db)
+        box = config.sandbox(data_dir=root, vault_root=self.vault)
+        box.start()
+        self.addCleanup(box.stop)
+        self.conn = store.connect()
         self.addCleanup(self.conn.close)
-        for p in (patch.object(store, "connect", lambda *a, **k: connect(db)),
-                  patch.object(pages, "VAULT_ROOT", self.vault)):
-            p.start()
-            self.addCleanup(p.stop)
         app = FastAPI()
         app.include_router(pages.router)
         self.client = TestClient(app)

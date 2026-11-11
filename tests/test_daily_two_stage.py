@@ -8,10 +8,9 @@ import json
 import tempfile
 import unittest
 from copy import deepcopy
-from pathlib import Path
 from unittest.mock import Mock, patch
 
-from kb import daily, daily_library, daily_run, daily_sync
+from kb import config, daily, daily_library, daily_run, daily_sync
 from kb import daily_state
 from kb import pipeline_batch as pb
 from kb import pipeline_results as live_results
@@ -47,9 +46,7 @@ class DailyTwoStageSyncTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         labels = {'wechat_local': '公众号', 'social': '大V观点', 'rss': 'RSS'}
-        for p in (patch.object(daily_state, 'STATE_FILE', Path(temp.name) / 'last_run.json'),
-                  patch.object(daily_run, 'SETTINGS_FILE', Path(temp.name) / 'daily.json'),
-                  patch.object(ps, '_STATE_FILE', Path(temp.name) / 'pipeline.json'),
+        for p in (config.sandbox(data_dir=temp.name),
                   patch.object(daily_run, '_channel_labels', Mock(return_value=labels))):
             p.start(); self.addCleanup(p.stop)
         self.before = deepcopy(daily_run._state)

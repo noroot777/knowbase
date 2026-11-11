@@ -8,13 +8,12 @@ import tempfile
 import time
 import unittest
 from copy import deepcopy
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import daily, daily_run, daily_sync
+from kb import config, daily, daily_run, daily_sync
 from kb import daily_state
 from kb.web import daily_api
 from tests.pipeline_round_fixture import isolate_pipeline_state
@@ -26,10 +25,9 @@ class DailyStopTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.settings = Path(temp.name) / 'daily_report.json'
-        for p in (patch.object(daily_state, 'STATE_FILE', Path(temp.name) / 'last_run.json'),
-                  patch.object(daily_run, 'SETTINGS_FILE', self.settings)):
-            p.start(); self.addCleanup(p.stop)
+        box = config.sandbox(data_dir=temp.name)
+        box.start(); self.addCleanup(box.stop)
+        self.settings = daily_run.settings_file()
         self.before = deepcopy(daily_run._state)
         self.addCleanup(lambda: daily_run._state.update(self.before))
 

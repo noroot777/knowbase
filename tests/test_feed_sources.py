@@ -15,7 +15,7 @@ from unittest.mock import patch, Mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import maintenance, pipeline, pipeline_state
+from kb import config, pipeline, pipeline_state
 from kb.collectors import FetchScope, get_collector
 from kb.feeds import registry as reg, fetching, sync, x_channels
 from kb.source_types import SOURCE_TYPES, feed_types
@@ -44,13 +44,8 @@ class FeedTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        # 维护锁的 lockfile 在 DATA_DIR 下:不指到 tmp 的话这些用例会去 flock 生产
-        # 那一个,被 kb-web 正在跑的一轮索引(整趟持锁)挂住(见 kb.maintenance)。
-        self.patches = [patch.object(reg,'DB_PATH',self.root/'feeds.db'),
-                        patch.object(maintenance,'DATA_DIR',self.root),
-                        patch.object(sync,'VAULT_ROOT',self.root/'vault'),
-                        # 「没登录过」不押在数据目录里恰好没有 profile 上
-                        patch.object(x_channels,'BROWSER_PROFILE',self.root/'xprof-none')]
+        # 数据目录是每条用例现建的空目录,所以起步时 X 那档浏览器通道「没登录过」。
+        self.patches = [config.sandbox(data_dir=self.root, vault_root=self.root/'vault')]
         for p in self.patches:
             p.start(); self.addCleanup(p.stop)
         self.state = deepcopy(pipeline_state._state)
@@ -292,7 +287,7 @@ class FeedTests(unittest.TestCase):
         s=self.source(); reg.put_items(s,self.entries()); sync.export('rss'); sync.export('rss')
         vault=self.root/'vault'
         self.assertEqual(1,len(list(vault.rglob('*.md'))))
-        with patch.object(scanner,'VAULT_ROOT',vault),patch.object(scanner,'SOURCES',[Source('rss',vault/'source/rss')]):
+        with config.sandbox(sources=[Source('rss',vault/'source/rss')]):
             docs=list(scanner.scan_all())
         self.assertEqual(1,len(docs)); self.assertEqual('rss',docs[0].source)
         conn=store.connect(self.root/'index.db')
@@ -456,11 +451,11 @@ class FeedTests(unittest.TestCase):
         with patch.object(pipeline, 'start_pipeline', return_value=True):
             self.assertEqual(200, self.client.post('/api/intake/social/sync', json={'source_ids':[source['id']]}).status_code)
         # 通道自己就绪之后,剩下 50 条才跟着就绪;那一条照旧就绪。
-        profile = self.root / 'xprof'
+        profile = x_channels.browser_profile()
         (profile / 'Default').mkdir(parents=True)
         (profile / 'Default' / 'Cookies').write_bytes(b'x')
-        with patch.object(x_channels, 'BROWSER_PROFILE', profile):
-            self.assertEqual(51, self.client.get('/api/intake/social').json()['ready'])
+        self.assertEqual(51, self.client.get('/api/intake/social').json()['ready'])
+        shutil.rmtree(profile)
         self.assertEqual(1, self.client.get('/api/intake/social').json()['ready'])
 
     def test_one_batch_of_failures_never_skips_the_rest_of_the_round(self):
@@ -471,7 +466,7 @@ class FeedTests(unittest.TestCase):
         direct = self.source('https://example.org/social-feed', kind='social')
         dedicated = self.source('https://x.com/dedicated', kind='social')
         reg.save_subscription('social', {'feed_url':'https://example.org/dedicated'}, dedicated['id'])
-        profile = self.root / 'xprof'
+        profile = x_channels.browser_profile()
         (profile / 'Default').mkdir(parents=True)
         (profile / 'Default' / 'Cookies').write_bytes(b'x')
         barrier = threading.Barrier(sync.FETCH_WORKERS)
@@ -481,7 +476,6 @@ class FeedTests(unittest.TestCase):
                 raise fetching.FeedError('HTTP 451')
             return self.entries(), {'etag':'', 'modified':'', 'resolved_url':source['url']}
         with patch.object(sync, 'fetch_source', side_effect=response), \
-             patch.object(x_channels, 'BROWSER_PROFILE', profile), \
              patch.object(x_channels, 'prefetch'):
             summary = sync.collect('social', FetchScope(force=True))
         self.assertEqual((53, 0, 1), (summary['checked'], summary['skipped'], summary['added']))
@@ -504,7 +498,7 @@ class FeedTests(unittest.TestCase):
         self.assertIn(entry['body'], text)
         self.assertNotIn('&amp;', text)
         self.assertNotIn('&lt;', text)
-        with patch.object(scanner,'VAULT_ROOT',vault), patch.object(scanner,'SOURCES',[Source('rss',vault/'source/rss')]):
+        with config.sandbox(sources=[Source('rss',vault/'source/rss')]):
             doc = next(scanner.scan_all())
         self.assertEqual(entry['title'], doc.title)
         conn = store.connect(self.root/'index.db')
@@ -531,8 +525,8 @@ class DefaultsUpgradeTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        self.old, reg.DB_PATH = reg.DB_PATH, self.root / 'feeds.db'
-        self.addCleanup(lambda: setattr(reg, 'DB_PATH', self.old))
+        box = config.sandbox(data_dir=self.root)
+        box.start(); self.addCleanup(box.stop)
         self.fresh = {s['name'] for s in self._defaults() if int(s.get('since', 1)) > 1}
         self.assertTrue(self.fresh, 'defaults.json 里没有标 since 的条目,这组用例就空转了')
 
@@ -546,7 +540,7 @@ class DefaultsUpgradeTests(unittest.TestCase):
     def _raw_names(self):
         """**不走 `reg.db()`** —— 它一打开就补种,拿它断言"旧库现在是空的"
         等于自己把前提毁掉(第一版就是这么写的,当场红)。"""
-        conn = sqlite3.connect(reg.DB_PATH)
+        conn = sqlite3.connect(reg.db_path())
         try:
             return {r[0] for r in conn.execute('SELECT name FROM subscriptions')}
         finally:

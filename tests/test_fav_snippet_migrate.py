@@ -3,7 +3,7 @@
 
 `favorites.path` 原来是 `NOT NULL REFERENCES documents(path)`,而「收藏此段」新接
 的三个来源**在 documents 里都没有行**(日报写在 vault 的 `daily/` 下、那个目录不在
-任何 `SOURCES.root` 底下;问答回答压根不是文件;订阅条目在导出之前只在 feeds.db
+任何来源的 `root` 底下;问答回答压根不是文件;订阅条目在导出之前只在 feeds.db
 里)。改可空只能**重建整张表**(SQLite 没有 `ALTER COLUMN`),而重建是这条路上唯一
 会丢数据的一步;锚点那几列(采集时唯一性、定不定得住、问答消息身份、正文版本)又
 按「只增不减」走 ALTER 那条路,重建分支压根不经过它。所以这一份专钉升级:

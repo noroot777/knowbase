@@ -400,7 +400,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn('digest', feed_types())
         self.assertIn('digest', _REGISTRY)
         self.assertIn('digest', reg.KINDS)
-        self.assertIn('digest', [x.name for x in config.SOURCES])
+        self.assertIn('digest', [x.name for x in config.sources()])
 
     def test_fetch_source_takes_the_prefetched_batch(self):
         digest.reset()
@@ -443,10 +443,12 @@ class DigestDbCase(unittest.TestCase):
 
     def setUp(self):
         import kb.feeds.registry as reg
+        from kb import config
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__('shutil').rmtree(self.tmp, ignore_errors=True))
-        self.old, reg.DB_PATH = reg.DB_PATH, self.tmp / 'feeds.db'
-        self.addCleanup(lambda: setattr(reg, 'DB_PATH', self.old))
+        box = config.sandbox(data_dir=self.tmp)
+        box.start()
+        self.addCleanup(box.stop)
         self.reg = reg
         digest.reset()
         self.addCleanup(digest.reset)

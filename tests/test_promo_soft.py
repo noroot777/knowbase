@@ -28,7 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb import projects, search, store            # noqa: E402
+from kb import config, projects, search, store    # noqa: E402
 
 
 def _doc(conn, path, level="", url="", source="dr-gzh"):
@@ -232,9 +232,7 @@ class GalleryCacheTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _list(self):
-        real = store.connect
-        with mock.patch.object(projects, "VAULT_ROOT", self.vault), \
-                mock.patch.object(store, "connect", lambda *a, **kw: real(self.db)):
+        with config.sandbox(vault_root=self.vault, data_dir=self.db.parent):
             return projects.list_tools()
 
     def _judge(self, level):

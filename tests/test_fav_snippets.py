@@ -3,7 +3,7 @@
 
 这个功能原来只长在 `/doc/…` 阅读页里。日报正文、问答回答、订阅阅读器、图鉴条目
 各渲染一份正文,却都没有这颗按钮 —— 而前三者**在 documents 表里没有行**(日报
-写在 vault 的 `daily/` 下,那个目录不在任何 `SOURCES.root` 底下;回答压根不是
+写在 vault 的 `daily/` 下,那个目录不在任何来源(`config.sources()`)的 root 底下;回答压根不是
 文件),所以这件事不是前端加个按钮:`favorites.path` 原来是
 `NOT NULL REFERENCES documents(path)`,没有 path 的片段一条都存不下去。
 

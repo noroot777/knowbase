@@ -3,6 +3,7 @@ import sys
 import time
 from unittest.mock import patch
 
+from kb import config
 from kb.youtube import diagnosis, media, toolchain
 from tests.youtube_fixture import YouTubeFixture
 
@@ -76,7 +77,7 @@ class YouTubeMedia(YouTubeFixture):
         self.assertEqual([], media.tracks(metadata, True))
 
     def test_matching_local_artifact_and_corrupt_metadata(self):
-        directory = media.VIDEOS_ROOT / ('review-' + self.row['video_id'])
+        directory = config.videos_root() / ('review-' + self.row['video_id'])
         (directory / 'metadata').mkdir(parents=True)
         (directory / 'subtitles').mkdir()
         media.save_json(directory / 'metadata/youtube_metadata.json', self.metadata)
@@ -230,7 +231,7 @@ class YouTubeMedia(YouTubeFixture):
         return {'id': 7, 'name': '频道 7', 'url': 'https://www.youtube.com/channel/UC' + '0' * 22}
 
     def leftovers(self):
-        return sorted(path.name for path in (media.DATA_DIR / 'youtube' / 'channels').glob('*'))
+        return sorted(path.name for path in (config.data_dir() / 'youtube' / 'channels').glob('*'))
 
     def test_a_listing_keeps_the_entries_it_already_printed(self):
         """**一条视频受限、或者预算在第 7 条上到点,前面整行印出来的照旧要收下。**

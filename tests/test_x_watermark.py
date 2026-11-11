@@ -36,7 +36,7 @@ class BrowserRound(ChannelBase):
         super().setUp()
         # 浏览器通道的"就绪"判据是 profile 里有过 Cookies;不摆上的话整轮会被
         # 记成"待配置"、一条订阅都不取,而这几条用例要看的正是存盘那一步。
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True, exist_ok=True)
         cookies.write_bytes(b'x')
         self.settings(x_channels.BROWSER)

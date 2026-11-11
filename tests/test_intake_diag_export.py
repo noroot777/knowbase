@@ -25,6 +25,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+from kb import config
 from kb.feeds import fulltext, registry as reg, sync, translate
 from kb.feeds.paths import export_path
 from kb.intake_diag import shelf
@@ -50,7 +51,7 @@ class ShelvedItemsAreNotDeliveredTests(DiagCase):
                 ' AND exported_hash<>content_hash')}
 
     def files(self) -> set[str]:
-        root = sync.VAULT_ROOT / 'source' / 'rss'
+        root = config.vault_root() / 'source' / 'rss'
         return {p.name for p in root.glob('*.md')} if root.exists() else set()
 
     def test_a_real_export_skips_the_shelved_items_and_still_ships_the_others(self):
@@ -206,7 +207,7 @@ class DeliveryCommitTests(DiagCase):
         return fired[0] if fired else None
 
     def file_of(self, key: str) -> Path:
-        return sync.VAULT_ROOT / export_path('rss', key)
+        return config.vault_root() / export_path('rss', key)
 
     def test_shelving_between_the_select_and_the_file_still_keeps_it_out(self):
         key = key_of('rss', INGEST)
@@ -249,7 +250,7 @@ class DeliveryCommitTests(DiagCase):
                       {one.content_id for one in delivered})
         for one in delivered:
             with self.subTest(path=one.path):
-                self.assertTrue((sync.VAULT_ROOT / one.path).exists())
+                self.assertTrue((config.vault_root() / one.path).exists())
                 row = self.row(one.content_id.split(':', 1)[1])
                 # 回执三样齐全:文件在、哈希对上、交付时刻落下(后者是「已完成」
                 # 那一档的判据,见 `kb.intake_diag.lanes`)。

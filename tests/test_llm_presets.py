@@ -12,7 +12,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import llm, llm_presets, llm_stages
+from kb import config, llm, llm_presets, llm_stages
 from kb.web import settings_api
 
 
@@ -20,12 +20,11 @@ class ModelPresetTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.secrets = Path(temporary.name) / "secrets.json"
-        for name, value in (("_SECRETS_PATH", self.secrets), ("DATA_DIR", self.secrets.parent),
-                            ("_clients", {})):
-            context = patch.object(llm, name, value)
+        for context in (config.sandbox(data_dir=Path(temporary.name)),
+                        patch.object(llm, "_clients", {})):
             context.start()
             self.addCleanup(context.stop)
+        self.secrets = llm._secrets_path()
         excluded = {*llm._ENV_KEY.values(), *llm._ENV_URL.values(),
                     *(stage.env for stage in llm_stages.STAGES)}
         context = patch.dict(os.environ, {name: value for name, value in os.environ.items()

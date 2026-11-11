@@ -17,7 +17,8 @@ from pathlib import Path
 import jieba
 import sqlite_vec
 
-from kb.config import DATA_DIR, DB_PATH, EMBEDDING_DIM, SOURCES
+from kb import config
+from kb.config import EMBEDDING_DIM
 # 老库升级那一块搬去了 kb/store_migrate.py(收藏表 DDL 也在那儿 ——
 # 重建 v4 时要用它,留在这儿两头就得互相 import)
 from kb import store_migrate as mig
@@ -225,7 +226,7 @@ def db_uri(db_path: Path) -> str:
     return Path(db_path).absolute().as_uri()
 
 
-def connect(db_path: Path = DB_PATH, *,
+def connect(db_path: Path | None = None, *,
             check_same_thread: bool = True) -> sqlite3.Connection:
     """开一条 kb.db 连接。
 
@@ -233,7 +234,8 @@ def connect(db_path: Path = DB_PATH, *,
     的场合(流式响应的同步生成器,见 `kb/web/chat_api.py` 的 `api_ask_stream`);
     会被并发使用的连接不许关这道检查。
     """
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    db_path = db_path or config.db_path()
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     # **`uri=True` 不是为了主库,是为了这条连接上后来的 ATTACH**
     # (`extract_optin.attached_feeds` 要以只读挂 feeds.db)。ATTACH 认不认
     # `file:…?mode=ro` 取决于**连接**有没有带 SQLITE_OPEN_URI —— 而 Python 的
@@ -404,7 +406,7 @@ def remove_missing_documents(conn: sqlite3.Connection, report: ScanReport) -> in
     if not isinstance(report, ScanReport):
         raise TypeError("清理缺失文档需要 ScanReport,路径集合不是删除授权")
     report.validate()
-    off = {s.name for s in SOURCES if not s.enabled}
+    off = {s.name for s in config.sources() if not s.enabled}
     rows = conn.execute("SELECT path, source, content_hash FROM documents").fetchall()
     report.check_history(conn, rows)
     report.check_document_evidence(conn, rows)

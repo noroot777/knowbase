@@ -4,13 +4,12 @@ import json
 import tempfile
 import unittest
 from copy import deepcopy
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import llm, pipeline, pipeline_retry, pipeline_segments, pipeline_stages
+from kb import config, pipeline, pipeline_retry, pipeline_segments, pipeline_stages
 from kb import pipeline_state
 from kb.collectors import FetchScope
 from kb.web import pipeline_api
@@ -18,12 +17,12 @@ from kb.web import pipeline_api
 
 class ChannelAPITests(unittest.TestCase):
     def setUp(self):
-        # secrets.json 指到 tmp:测试不该读开发机上那份真配置,更不该改它。
+        # 数据目录(secrets.json 在里面)圈到 tmp:测试不该读开发机上那份真配置,更不该改它。
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        original = llm._SECRETS_PATH
-        llm._SECRETS_PATH = Path(tmp.name) / "secrets.json"
-        self.addCleanup(lambda: setattr(llm, "_SECRETS_PATH", original))
+        box = config.sandbox(data_dir=tmp.name)
+        box.start()
+        self.addCleanup(box.stop)
         self.app = FastAPI()
         self.app.include_router(pipeline_api.router)
         self.client = TestClient(self.app)
@@ -584,7 +583,7 @@ class ChannelDispatchTests(unittest.TestCase):
             pipeline_state._state["running"] = False
             filt = {"channel": "wechat_local", "accounts": ["指定号"]}
             with patch.object(pipeline.threading, "Thread"), tempfile.TemporaryDirectory() as tmp, \
-                 patch.object(pipeline_state, "_STATE_FILE", Path(tmp) / "state.json"):
+                 config.sandbox(data_dir=tmp):
                 self.assertTrue(pipeline.start_pipeline(["crawl"], filt))
                 filt["channel"] = "wechat_a"
                 filt["accounts"].append("另一号")

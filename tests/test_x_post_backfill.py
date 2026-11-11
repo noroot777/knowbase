@@ -6,6 +6,7 @@ import re
 import time
 from unittest.mock import patch
 
+from kb import config
 from kb.feeds import grab_store, registry as reg, sync, translate, x_post
 from kb.feeds.x_cdp import CdpTransportError
 from scripts import x_post_backfill as backfill
@@ -216,7 +217,7 @@ class BackfillTests(ChannelBase):
         self.assertEqual(1, updated['extract_stale'])
         self.assertEqual(row['exported_hash'], updated['exported_hash'])
         sync.export('social')
-        text = (sync.VAULT_ROOT / row['path']).read_text()
+        text = (config.vault_root() / row['path']).read_text()
         self.assertIn(CLEAN, text)
         self.assertNotIn('https://\n', text)
 
@@ -348,7 +349,7 @@ class BackfillTests(ChannelBase):
         self.assertEqual(1, updated['extract_stale'])
         self.assertEqual(row['exported_hash'], updated['exported_hash'])
         sync.export('social')
-        exported = (sync.VAULT_ROOT / row['path']).read_text()
+        exported = (config.vault_root() / row['path']).read_text()
         self.assertIn(updated['body'], exported)
         self.assertNotIn(stored, exported)
 
@@ -532,7 +533,7 @@ class BackfillTests(ChannelBase):
         self.assertEqual(row['exported_hash'], updated['exported_hash'])
         self.assertFalse(translate._save(row['key'], '旧标题', '旧译文', (row['title'], row['body'])))
         sync.export('social')
-        self.assertIn(FULL, (sync.VAULT_ROOT / row['path']).read_text())
+        self.assertIn(FULL, (config.vault_root() / row['path']).read_text())
 
     def test_a_concurrent_replacement_is_not_lost_or_counted_as_success(self):
         row = self.seed()

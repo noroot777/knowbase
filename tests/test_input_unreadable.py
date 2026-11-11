@@ -60,9 +60,8 @@ class UnreadableInputCase(_Vault):
     def rewrite_and_reindex(self, body: str = NEW_BODY):
         """把正文换掉,再按索引那条真路径把新版扫进库 —— ② 从此答得出话。"""
         self.md.write_text(self.md_text(body, False), encoding="utf-8")
-        with mock.patch.object(scanner, "VAULT_ROOT", self.vault):
-            doc = scanner._doc_from_file(
-                self.md, Source(name="dr-gzh", root=self.vault / "source/dr-gzh"))
+        doc = scanner._doc_from_file(
+            self.md, Source(name="dr-gzh", root=self.vault / "source/dr-gzh"))
         store.upsert_document(self.conn, doc, split_chunks(doc.body), "new")
         self.conn.commit()
 

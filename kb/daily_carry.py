@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from kb import filelock
-from kb.config import DATA_DIR
+from kb import config
 # 叶子模块(只认字符串),直接取口径不会绕回 `kb.daily`
 from kb.daily_page import flat as page_flat
 
@@ -148,8 +148,8 @@ def commit_lock():
     的那一轮卡在收尾。这把锁只圈毫秒级的两段,自己一个 lockfile,不和任何别的
     锁嵌套,所以不会抱死;flock 随进程退出自动释放,持锁者崩了也堵不死别人。
     """
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    fh = (DATA_DIR / LOCK_NAME).open('a+')
+    config.data_dir().mkdir(parents=True, exist_ok=True)
+    fh = (config.data_dir() / LOCK_NAME).open('a+')
     try:
         filelock.flock(fh.fileno(), filelock.LOCK_EX)
         yield

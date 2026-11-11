@@ -4,7 +4,7 @@
 **硬约束在 `docs/decisions/youtube-intake.md` 第一节 —— 改这块之前先读那一份。**
 
 **解析顺序是「自备优先、PATH 兜底」**(和 `settings.model_path` 同一个模式):自备那份装在
-`DATA_DIR/tools/ytdlp` 的 venv 里。用户点过更新之后就该用上新版,而 PATH 里那份常年落后
+`<数据目录>/tools/ytdlp` 的 venv 里。用户点过更新之后就该用上新版,而 PATH 里那份常年落后
 (实测本机 brew 的 2026.06.09 对上游 2026.10.26 差了四个多月)。
 
 **只往数据目录装,不动用户的系统包管理器。** `yt-dlp -U` 对 brew 装的那份会直接报错
@@ -50,8 +50,8 @@ _KEEP = 2
 
 
 def home() -> Path:
-    from kb.config import DATA_DIR
-    return DATA_DIR / 'tools' / 'ytdlp'
+    from kb import config
+    return config.data_dir() / 'tools' / 'ytdlp'
 
 
 def _entry(env: Path) -> Path:

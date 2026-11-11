@@ -36,7 +36,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kb import maintenance
+from kb import config
 from kb.collectors import FetchScope
 from kb.collectors.feeds import FeedCollector
 from kb.feeds import fetching, registry as reg, sync
@@ -49,8 +49,7 @@ class TargetIdentityTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         for mock in (
-            patch.object(reg, 'DB_PATH', Path(temp.name) / 'feeds.db'),
-            patch.object(maintenance, 'DATA_DIR', Path(temp.name)),
+            config.sandbox(data_dir=temp.name),
             patch.object(sync, '_state', {'stop_requested': False}),
             patch.object(sync, '_stage'),
             patch.object(fetching.socket, 'getaddrinfo',

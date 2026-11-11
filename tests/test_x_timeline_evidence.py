@@ -171,7 +171,7 @@ class TimelineEvidenceSyncTests(ChannelBase):
         self.settings(x_channels.BROWSER)
         water = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
         x_channels.save_watermark(source['id'], x_channels.BROWSER, water)
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True)
         cookies.write_bytes(b'x')
         items = [tweet('101'), tweet('102', context='Someone\nreposted'), tweet('103')]

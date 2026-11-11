@@ -4,12 +4,11 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import daily, daily_page
+from kb import config, daily, daily_page
 from kb.daily_materials import material_view
 from kb.scanner import parse_frontmatter
 from kb.web import daily_api
@@ -176,7 +175,7 @@ class MaterialViewTests(unittest.TestCase):
             original = path.read_bytes()
             app = FastAPI()
             app.include_router(daily_api.router)
-            with patch.object(daily, 'VAULT_ROOT', root), TestClient(app) as client:
+            with config.sandbox(vault_root=root), TestClient(app) as client:
                 response = client.get('/api/daily/reports/2026-10-17')
             self.assertEqual(200, response.status_code)
             result = response.json()

@@ -25,7 +25,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from kb.config import DB_PATH as DB, VAULT_ROOT as VAULT   # noqa: E402
+from kb import config   # noqa: E402
 EPOCH = "2026-06-30"          # digest/synthesis 等 LLM 环节只处理这之后的日期
 SOURCE = "dr-gzh"
 
@@ -91,7 +91,7 @@ def sanitize_filename(name: str) -> str:
 
 
 def connect_ro() -> sqlite3.Connection:
-    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    con = sqlite3.connect(f"file:{config.db_path()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     return con
 
@@ -336,7 +336,7 @@ def linkify_doc(u: Universe, p: str) -> str | None:
     `kb.doc_rewrite` 模块说明)。留着它给只要「这篇装饰完长什么样」的调用方。
     """
     try:
-        text = (VAULT / p).read_text(encoding="utf-8")
+        text = (config.vault_root() / p).read_text(encoding="utf-8")
     except OSError:
         return None
     return linkify_text(u, p, text)

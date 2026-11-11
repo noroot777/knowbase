@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from kb import daily, daily_carry, daily_run, llm, llm_stages, store
+from kb import config, daily, daily_carry, daily_run, llm, llm_stages, store
 from kb import daily_state
 
 MODEL = llm.Model('openai', 'test-model')
@@ -53,15 +53,12 @@ class _Base(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.db = self.root / 'kb.db'
-        connect = store.connect
-        self.conn = connect(self.db)
+        self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
-        for p in (patch.object(daily, 'VAULT_ROOT', self.root / 'vault'),
-                  patch.object(store, 'connect', lambda *a, **k: connect(self.db)),
-                  patch.object(llm_stages, 'stage_model', Mock(return_value=MODEL)),
-                  # 不指的话落盘/删除那把锁会去 flock **生产** data/ 下的
-                  # lockfile(同 maintenance 那条)。
-                  patch.object(daily_carry, 'DATA_DIR', self.root)):
+        # `self.db` 就是沙盒里 `config.db_path()` 那一份:被测代码不带参数开的连接
+        # 和 `self.conn` 落在同一个库上。
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.root / 'vault'),
+                  patch.object(llm_stages, 'stage_model', Mock(return_value=MODEL))):
             p.start(); self.addCleanup(p.stop)
         self.chat = Mock(return_value='## 今日要点\n\n- **有事发生**:说明 [1]')
         p = patch.object(llm, 'chat', self.chat)
@@ -554,8 +551,7 @@ class CarryFailureNoticeTests(_Base):
         gen = Mock(return_value={'date': '2026-09-29', 'since': '', 'until': '', 'path': '',
                                  'docs': 2, 'total': 2, 'late': 0, 'model': 'm',
                                  'carry_error': 'database is locked'})
-        with patch.object(daily_state, 'STATE_FILE', self.root / 'last_run.json'), \
-             patch.object(daily, 'generate', gen):
+        with patch.object(daily, 'generate', gen):
             daily_run._run(None, None, False, [], daily.FIRST_DAYS)
         self.assertEqual('done', daily_run._state['phase'])
         self.assertIn('database is locked', daily_run._state['detail'])
@@ -569,8 +565,7 @@ class CarryFailureNoticeTests(_Base):
                                  'running': True})
         gen = Mock(return_value={'date': '2026-09-29', 'since': '', 'until': '', 'path': '',
                                  'docs': 2, 'total': 2, 'late': 0, 'model': 'm', 'carried': 2})
-        with patch.object(daily_state, 'STATE_FILE', self.root / 'last_run.json'), \
-             patch.object(daily, 'generate', gen):
+        with patch.object(daily, 'generate', gen):
             daily_run._run(None, None, False, [], daily.FIRST_DAYS)
         self.assertEqual('日报已生成:2 条素材', daily_run._state['detail'])
 
@@ -591,8 +586,7 @@ class RunIdentityTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.before = deepcopy(daily_run._state)
         self.addCleanup(lambda: daily_run._state.update(self.before))
-        for p in (patch.object(daily_state, 'STATE_FILE', Path(temp.name) / 'last_run.json'),
-                  patch.object(daily_run, 'SETTINGS_FILE', Path(temp.name) / 's.json'),
+        for p in (config.sandbox(data_dir=Path(temp.name)),
                   patch.object(daily_run.threading, 'Thread', Mock())):
             p.start(); self.addCleanup(p.stop)
 

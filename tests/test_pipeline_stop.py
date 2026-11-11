@@ -1,6 +1,5 @@
 """Cooperative stop preserves completed work and never releases a live writer."""
 from copy import deepcopy
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from unittest import TestCase, main
@@ -9,7 +8,7 @@ from unittest.mock import patch
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from kb import pipeline, pipeline_retry, pipeline_state as state
+from kb import config, pipeline, pipeline_retry, pipeline_state as state
 from kb.web import pipeline_api
 
 
@@ -17,8 +16,8 @@ class PipelineStopTests(TestCase):
     def setUp(self):
         self.saved = deepcopy(state._state)
         self.temp = TemporaryDirectory()
-        self.file_patch = patch.object(state, '_STATE_FILE', Path(self.temp.name) / 'state.json')
-        self.file_patch.start()
+        self.box = config.sandbox(data_dir=self.temp.name)
+        self.box.start()
         state._state.update(running=True, stop_requested=False, stopped=False,
                             run_kind='', planned_stages=None,
                             current_stage='', started_at='2026-09-26 09:00:00',
@@ -26,7 +25,7 @@ class PipelineStopTests(TestCase):
                             stages={name: {'status': 'pending', 'detail': ''} for name in state.STAGES})
 
     def tearDown(self):
-        self.file_patch.stop()
+        self.box.stop()
         self.temp.cleanup()
         state._state.clear()
         state._state.update(self.saved)

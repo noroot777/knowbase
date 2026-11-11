@@ -106,9 +106,10 @@ class _Base(unittest.TestCase):
 class DailySettingsUnreadableTests(_Base):
     def setUp(self):
         super().setUp()
-        for p in (patch.object(daily_run, 'SETTINGS_FILE', self.path),
+        for p in (config_mod.sandbox(data_dir=self.path.parent),
                   patch.object(daily_run, '_log')):
             p.start(); self.addCleanup(p.stop)
+        self.path = daily_run.settings_file()
         self.catch_announcements(daily_run)
 
     def test_an_unreadable_file_is_not_reported_as_disabled(self):
@@ -194,9 +195,10 @@ class SettingsWriteFailureTests(_Base):
 
     def setUp(self):
         super().setUp()
-        for p in (patch.object(daily_run, 'SETTINGS_FILE', self.path),
+        for p in (config_mod.sandbox(data_dir=self.path.parent),
                   patch.object(daily_run, '_log')):
             p.start(); self.addCleanup(p.stop)
+        self.path = daily_run.settings_file()
         self.catch_announcements(daily_run)
 
     def test_a_failed_daily_save_keeps_the_previous_settings(self):

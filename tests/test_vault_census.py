@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from kb import scanner, vault_census
+from kb import config, scanner, vault_census
 from kb.config import Source
 
 
@@ -31,10 +31,9 @@ class VaultCensusTests(unittest.TestCase):
         self.sources = [Source(name, self.vault / 'source' / name) for name in ('rss', 'dr-gzh')]
         for source in self.sources:
             source.root.mkdir(parents=True)
-        for patcher in (mock.patch.object(scanner, 'VAULT_ROOT', self.vault),
-                        mock.patch.object(scanner, 'SOURCES', self.sources)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        box = config.sandbox(vault_root=self.vault, sources=self.sources)
+        box.start()
+        self.addCleanup(box.stop)
         self.addCleanup(vault_census._memo.clear)
 
     def write(self, rel: str, text: str) -> Path:

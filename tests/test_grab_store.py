@@ -103,7 +103,7 @@ class SaveTests(GrabCase):
         self.index_doc(path, '# A\n\n新正文')
         self.assertTrue(grab.known(PAGE)['done'])
         # ④ vault 里那一篇没了(清理脚本删过/导出其实没落):照旧不算走完
-        (config.VAULT_ROOT / path).unlink()
+        (config.vault_root() / path).unlink()
         self.assertFalse(grab.known(PAGE)['done'])
 
     def test_a_missing_file_is_made_exportable_again(self):
@@ -121,7 +121,7 @@ class SaveTests(GrabCase):
         self.mark_exported(PAGE, path)
         self.index_doc(path)
         self.assertTrue(grab.known(PAGE)['done'])
-        (config.VAULT_ROOT / path).unlink()
+        (config.vault_root() / path).unlink()
         seen = grab.known(PAGE)
         # 三件事分开报:导出过(hash 相等)、文件没了、于是也谈不上索引。
         self.assertEqual((seen['exported'], seen['stored'], seen['indexed'], seen['done']),
@@ -258,11 +258,11 @@ class SaveTests(GrabCase):
 class PipelineTests(GrabCase):
     def test_this_kind_is_registered_everywhere_that_derives_from_feed_types(self):
         from kb.collectors import collection_channels
-        from kb.config import SOURCE_GROUPS, SOURCES
+        from kb.config import SOURCE_GROUPS
         self.assertIn(grab.KIND, feed_types())
         self.assertFalse(feed_types()[grab.KIND].pollable)
         self.assertIn(grab.KIND, SOURCE_GROUPS)
-        self.assertIn(grab.KIND, [s.name for s in SOURCES])
+        self.assertIn(grab.KIND, [s.name for s in config.sources()])
         self.assertIn(grab.KIND, [c['id'] for c in collection_channels()])
 
     def test_the_crawl_stage_spins_idle_instead_of_fetching_a_bucket(self):

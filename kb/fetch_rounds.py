@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from kb.config import DATA_DIR
+from kb import config
 
 TZ = ZoneInfo('Asia/Shanghai')
 FILE_NAME = 'fetch_rounds.db'
@@ -125,14 +125,13 @@ def _scope_prefixes() -> list[tuple[tuple[str, ...], frozenset]] | None:
     `resolve()` 抛 `OSError`(权限、目录暂时不可用)和 `RuntimeError`(循环符号链接)都是
     「答不出来」;`ValueError` 是那棵树确定不在 vault 底下,跳过它才对。
     """
-    from kb.config import SOURCES, VAULT_ROOT
 
     try:
-        root = Path(VAULT_ROOT).resolve()
+        root = Path(config.vault_root()).resolve()
     except (OSError, RuntimeError):
         return None
     out = []
-    for src in SOURCES:
+    for src in config.sources():
         if src.derived or not src.enabled:
             continue
         try:
@@ -160,7 +159,7 @@ def in_scope(rel: str, prefixes) -> bool:
 # ---------- 库 ----------
 
 def _file() -> Path:
-    return DATA_DIR / FILE_NAME
+    return config.data_dir() / FILE_NAME
 
 
 def _now(now: datetime | None = None) -> datetime:
@@ -181,7 +180,7 @@ def _connect() -> sqlite3.Connection:
     不切 WAL —— 切日志模式那一句不等锁。**挪开过的坏库各算一天「答不出来」**,记在建库
     这一笔里:挪开之后、重建登记之前出任何岔子,这句话都不会丢。
     """
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.data_dir().mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(_file(), timeout=_BUSY_SECONDS, isolation_level=None)
     try:
         if conn.execute('PRAGMA user_version').fetchone()[0] != _VERSION:
@@ -246,7 +245,7 @@ def _set_aside(at: datetime) -> None:
 def _broken_days() -> list[str]:
     """挪开过坏库的那几天(从留下的文件名上读)。"""
     days = set()
-    for path in DATA_DIR.glob(f'{FILE_NAME}{_BROKEN}*'):
+    for path in config.data_dir().glob(f'{FILE_NAME}{_BROKEN}*'):
         stamp = path.name.rsplit(_BROKEN, 1)[1][:8]
         if len(stamp) == 8 and stamp.isdigit():
             days.add(f'{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}')
@@ -265,7 +264,7 @@ def _import_legacy(conn: sqlite3.Connection) -> None:
     from kb.pipeline_persist import _loads_json
 
     try:
-        lines = (DATA_DIR / LEGACY_NAME).read_text(encoding='utf-8').splitlines()
+        lines = (config.data_dir() / LEGACY_NAME).read_text(encoding='utf-8').splitlines()
     except FileNotFoundError:
         return
     except (OSError, UnicodeDecodeError):

@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from kb import daily, daily_run
+from kb import config, daily, daily_run
 from kb.config import ScheduleUnreadable
 
 
@@ -31,8 +31,7 @@ class SameDayRerunTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / 'cfg.json'
-        for p in (patch.object(daily_run, 'SETTINGS_FILE', self.path),
+        for p in (config.sandbox(data_dir=temp.name),
                   patch.object(daily_run, '_log'),
                   patch('kb.config._announced', {}),
                   patch.object(daily_run, '_report_done', Mock(return_value=False))):
@@ -116,8 +115,7 @@ class RetryBudgetTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / 'cfg.json'
-        for p in (patch.object(daily_run, 'SETTINGS_FILE', self.path),
+        for p in (config.sandbox(data_dir=temp.name),
                   patch.object(daily_run, '_log'), patch('kb.config._announced', {}),
                   patch.object(daily_run, '_report_done', Mock(return_value=False))):
             p.start(); self.addCleanup(p.stop)
@@ -363,8 +361,7 @@ class ReleaseBoundaryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / 'cfg.json'
-        for p in (patch.object(daily_run, 'SETTINGS_FILE', self.path),
+        for p in (config.sandbox(data_dir=temp.name),
                   patch.object(daily_run, '_log'), patch('kb.config._announced', {}),
                   patch.object(daily_run, '_save_last_run', Mock()),
                   patch.object(daily_run, '_channel_labels',

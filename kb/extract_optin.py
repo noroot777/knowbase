@@ -15,8 +15,8 @@ from __future__ import annotations
 from contextlib import contextmanager, suppress
 
 # feeds 那几类来源(rss/social/web/digest)的 vault 路径:`sync._export` 写的是
-# `VAULT_ROOT/source/<kind>/<item_key>.md`,而 `documents.path` 存的是它相对
-# VAULT_ROOT 的那一截。订阅开关在 feeds.db、文档在 kb.db,两边唯一能对上的
+# `<vault>/source/<kind>/<item_key>.md`,而 `documents.path` 存的是它相对
+# vault 根的那一截。订阅开关在 feeds.db、文档在 kb.db,两边唯一能对上的
 # 就是这个拼法 —— **它是一条隐式契约**:`_export` 哪天改了落盘路径,这里会
 # 静默匹配不上,后果是那条订阅即使开着提取也一篇都排不进队列(方向上是安全
 # 的,`extracted_at` 仍是 NULL,改回来就自动回队列)。回归钉在
@@ -28,7 +28,7 @@ FEEDS_ALIAS = "feedsreg"
 
 def feed_kinds() -> set[str]:
     """feeds 那几类来源的名字。`documents.source` 对它们存的就是 kind
-    (`config.SOURCES` 里 `Source(name=kind, ...)`),所以两边能直接比。"""
+    (`config.sources()` 里 `Source(name=kind, ...)`),所以两边能直接比。"""
     from kb.source_types import feed_types
     return set(feed_types())
 
@@ -60,7 +60,7 @@ def attached_feeds(conn):
     """
     from kb.feeds import registry as reg
     from kb.store import db_uri
-    uri = db_uri(reg.DB_PATH) + "?mode=ro"
+    uri = db_uri(reg.db_path()) + "?mode=ro"
     with suppress(Exception):
         conn.execute(f"DETACH DATABASE {FEEDS_ALIAS}")
     # **先只读挂上去看一眼,再决定要不要跑迁移。** 顺序反过来(先 `reg.db()`
@@ -86,7 +86,7 @@ def attached_feeds(conn):
             f"PRAGMA {FEEDS_ALIAS}.table_info(subscriptions)")}
         if not cols:
             raise LookupError(
-                f"订阅库里没有 subscriptions 表,不像是一个可用的订阅库:{reg.DB_PATH}")
+                f"订阅库里没有 subscriptions 表,不像是一个可用的订阅库:{reg.db_path()}")
         if "extract" not in cols:
             # **补列迁移要先于这次只读 JOIN。** `subscriptions.extract` 是 ALTER
             # 补出来的,而补列只在 `reg.db()` 里跑 —— 升级后第一条命令如果是

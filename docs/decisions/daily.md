@@ -30,7 +30,7 @@
   发布早于窗口起点 + 没带走过 + 发布时间在 `BACKLOG_DAYS`(30 天)内,没有发布时间的同样走补录。补录单列一节、
   单独计数,prompt 里明确要求不混进要点 —— 既不丢,也不假装它们是新鲜事。
 - **日报写进 vault(`<vault>/daily/YYYY-MM-DD.md`),不写 kb.db**(kb.db 是随时可以删掉重建的索引,日报是花了
-  模型钱的产物)。**`daily/` 不在 `kb/config.py` 的 `SOURCES` 里**,否则日报会变成明天日报的素材。
+  模型钱的产物)。**`daily/` 不在 `kb/config.py` 的 `sources()` 里**,否则日报会变成明天日报的素材。
 - **日期字符串即文件名,`Date.fromisoformat` 就是那道路径校验**(`_path_for`);API 层另有 `_check_day` /
   `_check_time` 给 400。写盘走 mkstemp + `os.replace`。
 - **没素材时抛 `LookupError`,绝不写一份空日报** —— 空日报会把这一天「用掉」(列表里有了、按钮变成「重新生成」),
@@ -105,7 +105,7 @@
   没有任何日报文件」,两头落空。`delete()` 里的 `is_file()` 也要圈进锁。**模型请求留在锁外。**
 - **这把锁不借用 `kb.maintenance` 的维护锁,也不和任何别的锁嵌套**:维护锁在一轮大索引里会被攥住几分钟,等在
   它上面等于让已经出完稿的那一轮卡在收尾。**日报这条路也不取维护锁** —— `daily_carried` / `daily_state` 只有
-  日报自己读写,`daily/*.md` 不在 `SOURCES` 任何一棵树下;把 `generate`(中间是几分钟的模型请求)圈进那把跨
+  日报自己读写,`daily/*.md` 不在 `sources()` 任何一棵树下;把 `generate`(中间是几分钟的模型请求)圈进那把跨
   进程独占锁,会把面板同步、定时同步和日报一起冻死。
 - **删一份日报是「先盖章 → 放回 → 删文件」**(`daily.delete`;盖章走 `carry.seed_locked`,它已经持着
   `commit_lock`,走不取锁的那个入口)。账本是懒初始化的,而那一份带走过什么**只写在那个文件里**:文件一删就
@@ -116,8 +116,7 @@
   `daily_state.carry_epoch` 在**同一个 `BEGIN IMMEDIATE` 里**。
 - **账本那一半(`kb/daily_carry.py`)不认识 vault 里的日报文件、也不认识取材口径**:日报链由
   `kb.daily._report_chain()` 从各份日报的 frontmatter 读出来传进去,两个模块不互相 import;`STAMP` / `parse_ts`
-  由 `kb.daily` 原样绑回自己的模块全局。**测试里必须把 `daily_carry.DATA_DIR` 指到 tmp**,否则那把提交锁会去
-  flock **生产** `data/` 下的 lockfile。
+  由 `kb.daily` 原样绑回自己的模块全局。提交锁的 lockfile 跟着 `config.data_dir()` 走。
 - 回归 `tests/test_daily_carried.py`、`tests/test_daily_report.py`。
 
 ### 启用与升版时的盖章(`#seed`)

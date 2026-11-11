@@ -19,10 +19,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
-from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from kb import daily, daily_excerpt, store
+from kb import config, daily, daily_excerpt, store
 from kb.chunker import split_chunks
 from kb.daily_prompt import PROMPT, late_section
 from kb.feeds import digest, fetching
@@ -164,7 +163,7 @@ class ExcerptTests(unittest.TestCase):
         self.root = Path(temp.name) / 'vault'
         self.conn = store.connect(Path(temp.name) / 'kb.db')
         self.addCleanup(self.conn.close)
-        p = patch.object(daily, 'VAULT_ROOT', self.root)
+        p = config.sandbox(vault_root=self.root)
         p.start(); self.addCleanup(p.stop)
 
     def add(self, path, raw=None, summary=''):

@@ -21,7 +21,7 @@ from unittest import mock
 
 import yaml
 
-from kb import scanner
+from kb import config, scanner
 from kb.config import Source
 
 
@@ -44,7 +44,7 @@ class ScanParseOnceTests(unittest.TestCase):
         self.vault = Path(temporary.name) / 'vault'
         self.src = Source('rss', self.vault / 'source' / 'rss')
         self.src.root.mkdir(parents=True)
-        patcher = mock.patch.object(scanner, 'VAULT_ROOT', self.vault)
+        patcher = config.sandbox(vault_root=self.vault)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -71,7 +71,7 @@ class ScanParseOnceTests(unittest.TestCase):
         with mock.patch.object(scanner, 'load_frontmatter_yaml',
                                side_effect=real) as load:
             report = scanner.ScanReport()
-            with mock.patch.object(scanner, 'SOURCES', [self.src]):
+            with config.sandbox(sources=[self.src]):
                 docs = list(scanner.scan_all(report=report))
         self.assertEqual(len(TEXTS), len(docs))
         self.assertEqual([], report.errors)

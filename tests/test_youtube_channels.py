@@ -18,7 +18,7 @@ class YouTubeChannels(YouTubeFixture):
                          Counter(self.policy(source)['pool'] for source in sources))
         reg.delete_subscription('youtube', sources[0]['id'])
         self.assertEqual(51, len(reg.subscriptions('youtube')))
-        with sqlite3.connect(reg.DB_PATH) as connection:
+        with sqlite3.connect(reg.db_path()) as connection:
             connection.execute("DELETE FROM feed_meta WHERE key='youtube-defaults-rev'")
             connection.execute("DELETE FROM subscriptions WHERE kind='youtube'")
         self.assertEqual(52, len(reg.subscriptions('youtube')))

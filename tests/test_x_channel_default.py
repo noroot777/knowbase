@@ -46,7 +46,7 @@ class UnsavedChannelTests(ChannelBase):
         super().setUp()
         with reg.db() as c:                      # 存量库:social 那一行压根没有(或者没有这个键)
             c.execute("DELETE FROM feed_settings WHERE kind='social'")
-        self.profile = x_channels.BROWSER_PROFILE
+        self.profile = x_channels.browser_profile()
 
     def legacy_row(self):
         """更早版本存下来的那种:有 social 这一行,没有 `x_channel` 这个键。"""

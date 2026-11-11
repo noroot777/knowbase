@@ -12,13 +12,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kb import store
-from kb.config import SOURCES
+from kb import config
 from kb.extract import parse_pretagged, save_extraction
 from kb.scanner import scan_all
 
 
 def main() -> int:
-    pre = {s.name for s in SOURCES if s.pre_tagged}
+    pre = {s.name for s in config.sources() if s.pre_tagged}
     conn = store.connect()
     known = {r["path"] for r in conn.execute("SELECT path FROM documents")}
     n = skipped = 0

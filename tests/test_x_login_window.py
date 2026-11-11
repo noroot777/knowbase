@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from kb import config
 from kb.feeds import x_browser
 from kb.feeds import x_login_window as xlw
 
@@ -550,9 +551,12 @@ class PanelCopyTests(LoginWindowBase):
         super().setUp()
         from kb.feeds import x_channels
         self.x_channels = x_channels
-        self._orig = x_channels.BROWSER_PROFILE
-        x_channels.BROWSER_PROFILE = Path(self.profile)
-        self.addCleanup(lambda: setattr(x_channels, 'BROWSER_PROFILE', self._orig))
+        box = config.sandbox(data_dir=self._tmp.name)
+        box.start()
+        self.addCleanup(box.stop)
+        # 面板问的是 `x_channels.browser_profile()`:这一组的 profile 就摆在那里
+        self.profile = str(x_channels.browser_profile())
+        Path(self.profile).mkdir()
 
     def test_open_window_outranks_never_logged_in(self):
         """两档的下一步正好相反:还没登录要去开窗口,窗口开着要去关它。

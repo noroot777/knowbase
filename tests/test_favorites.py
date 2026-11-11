@@ -14,7 +14,7 @@ from unittest import mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import store
+from kb import config, store
 from kb.web import favorites_api
 
 
@@ -22,10 +22,7 @@ class FavoritesApiTests(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
         directory = Path(temporary)
-        self.enterContext(mock.patch.object(store, 'DATA_DIR', directory))
-        real_connect = store.connect
-        self.enterContext(mock.patch.object(store, 'connect',
-                                           side_effect=lambda: real_connect(directory / 'kb.db')))
+        self.enterContext(config.sandbox(data_dir=directory))
         conn = store.connect()
         for path in ('article.md', 'done.md', 'archive.md'):
             conn.execute('INSERT INTO documents(path,source,title,summary) VALUES(?,?,?,?)',

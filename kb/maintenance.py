@@ -70,7 +70,7 @@ import time
 from contextlib import contextmanager
 
 from kb import filelock
-from kb.config import DATA_DIR
+from kb import config
 
 LOCK_NAME = 'feeds-trim.lock'
 
@@ -135,8 +135,8 @@ def maintenance_lock(wait: float | None = None, on_wait=None, on_poll=None):
     if getattr(_held, 'on', False):
         yield
         return
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    fh = (DATA_DIR / LOCK_NAME).open('a+')
+    config.data_dir().mkdir(parents=True, exist_ok=True)
+    fh = (config.data_dir() / LOCK_NAME).open('a+')
     try:
         _acquire(fh, WAIT_SECONDS if wait is None else wait, on_wait, on_poll)
         _held.on = True

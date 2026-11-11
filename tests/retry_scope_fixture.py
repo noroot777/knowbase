@@ -16,8 +16,8 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from kb import pipeline_results as results
-from kb import (maintenance, pipeline_daybook as daybook, pipeline_retry,
+from kb import config, pipeline_results as results
+from kb import (pipeline_daybook as daybook, pipeline_retry,
                 pipeline_stages, pipeline_state)
 from kb.feeds import registry as reg, sync
 # 直接从它自己的模块导:`sync.fetching` 这个属性压根不存在(sync 是
@@ -44,15 +44,9 @@ class RoundBase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        # 维护锁的 lockfile 和管道状态文件都在 DATA_DIR 下:不指到 tmp 的话这些
-        # 用例会去 flock 生产那一个(被 kb-web 正在跑的一轮索引挂住),而
-        # `_end_run` 还会把 last_run 写进生产的 pipeline_state.json。
-        for p in [patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(pipeline_state, '_STATE_FILE',
-                               self.root / 'pipeline_state.json'),
-                  patch.object(sync, 'VAULT_ROOT', self.root / 'vault')]:
-            p.start(); self.addCleanup(p.stop)
+        # feeds 库、kb.db、维护锁的 lockfile、管道状态文件和当日账本都跟着数据目录走。
+        box = config.sandbox(data_dir=self.root, vault_root=self.root / 'vault')
+        box.start(); self.addCleanup(box.stop)
         self.saved = deepcopy(pipeline_state._state)
         pipeline_state._state.update(running=False, stop_requested=False,
                                      crawl_retry={})
@@ -191,11 +185,9 @@ class RetryScopeBase(RoundBase):
         """「没有提取积压」—— 要验「没有失败项就拒绝起跑」时必须钉住这个前提。
 
         计划空下来之后 `retry_failed_plan` 会去问一句「vault 里还有没有没提取的
-        文档」,有积压就排一步 extract 照旧起跑(那是正当行为)。而那一问读的是
-        **共用的** `KB_DATA_DIR/kb.db` —— 本仓库任何一次真索引都会往里添文档,
-        于是「拒绝起跑」这一类用例的红绿取决于别人留下的库存:同跑时红、单跑时绿,
-        而红的地方跟改动毫无关系(2026-10-19 实测,一次误跑的真索引让两条存量用例
-        当场变红)。前提自己摆出来,别押在环境上。
+        文档」,有积压就排一步 extract 照旧起跑(那是正当行为)。那一问读的是这一局
+        数据目录下的 kb.db,红绿就取决于这一局前面有没有哪一步往里索引过文档 ——
+        前提自己摆出来,别押在库里碰巧是空的上。
 
         `retry_failed_plan` 是在函数体里 `from kb.extract import pending_docs`
         的,所以打桩打在**模块属性**上才拦得住(打 `pipeline_retry.pending_docs`
@@ -211,9 +203,8 @@ class RetryScopeBase(RoundBase):
         (比如拦路的东西还拦着,那一档在问积压之前就拒了)。
         """
         # **后面那几个阶段一律打桩掉。** 这一局断言的是「它拒绝了」,所以真跑起来
-        # 本身就是失败 —— 而不打桩的话那一轮会真去索引整个 vault(共用的
-        # `KB_DATA_DIR/kb.db`),反向验证时一条注入就把用例挂住十几分钟,看起来像
-        # 卡死而不是像红。
+        # 本身就是失败 —— 打桩掉是让那种失败落在下面那条断言上,而不是真去跑
+        # 导出、索引、提取那几步(那几步里任何一处抛错都会把红引到别的地方)。
         with patch.object(sync, 'fetch_source',
                           side_effect=AssertionError('不该发出任何请求')), \
              patch.object(pipeline_retry, '_run_export'), \

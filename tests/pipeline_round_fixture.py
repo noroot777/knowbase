@@ -12,6 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from kb import config
 from kb import pipeline_batch as pb
 from kb import pipeline_daybook as daybook
 from kb import pipeline_results as results
@@ -54,13 +55,13 @@ def isolate_pipeline_state(case: unittest.TestCase) -> Path:
     `_save_history` 于是把一个**从没发生过**的 `run-42` 成功同步写进了当前
     `KB_DATA_DIR` 的历史文件,还把存满 20 条时最早那一条挤掉;用例返回 0 / `OK`,
     面板上多出一次假同步、少掉一条真记录。
-    三份落盘都从 `_STATE_FILE` 派生(见那边的注释),所以圈一个就够 —— 这也是那条
-    「派生、不另立模块变量」的用处。
+    几份落盘都在数据目录下(状态文件之外那几份从 `_state_file()` 派生,见那边的
+    注释),所以把数据目录整个换到临时目录就都圈住了。
     """
     temp = tempfile.TemporaryDirectory()
     case.addCleanup(temp.cleanup)
-    pa = patch.object(ps, '_STATE_FILE', Path(temp.name) / 'last_run.json')
-    pa.start(); case.addCleanup(pa.stop)
+    box = config.sandbox(data_dir=temp.name)
+    box.start(); case.addCleanup(box.stop)
     before_state, before_done = deepcopy(ps._state), deepcopy(ps._finished)
     keep = [(mod, name, getattr(mod, name))
             for mod, names in _PROCESS_GLOBALS for name in names]

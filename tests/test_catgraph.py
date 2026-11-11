@@ -38,6 +38,7 @@ sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 import build_catgraph as B  # noqa: E402
 import graph_data as G  # noqa: E402
 import taxonomy as T  # noqa: E402
+from kb import config  # noqa: E402
 
 
 def _group(norm, name, n=1, *, kind="project", url="", summary="s",
@@ -59,9 +60,9 @@ class TaxonomyCacheTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self._old = T.CACHE_DIR
-        T.CACHE_DIR = Path(self.tmp.name)
-        self.addCleanup(lambda: setattr(T, "CACHE_DIR", self._old))
+        box = config.sandbox(data_dir=Path(self.tmp.name))
+        box.start()
+        self.addCleanup(box.stop)
 
     def test_roundtrip(self):
         T.save_cache(T.SKILLS, {"a": "S1"}, {"a": "甲"})
@@ -163,9 +164,9 @@ class ResignMigrationTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self._old = T.CACHE_DIR
-        T.CACHE_DIR = Path(self.tmp.name)
-        self.addCleanup(lambda: setattr(T, "CACHE_DIR", self._old))
+        box = config.sandbox(data_dir=Path(self.tmp.name))
+        box.start()
+        self.addCleanup(box.stop)
         # 101 条旧判定 + 一份改过规则(指纹变了)的分类表
         self.items = [(f"n{i}", f"名{i}", "简介") for i in range(101)]
         self.old = {n: "S1" for n, _, _ in self.items}
@@ -433,9 +434,9 @@ class IncrementalCommitTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self._old = T.CACHE_DIR
-        T.CACHE_DIR = Path(self.tmp.name)
-        self.addCleanup(lambda: setattr(T, "CACHE_DIR", self._old))
+        box = config.sandbox(data_dir=Path(self.tmp.name))
+        box.start()
+        self.addCleanup(box.stop)
         self.out_dir = Path(self.tmp.name) / "vault"
         self.out_dir.mkdir()
         self.page = self.out_dir / B.VIEWS["skills"]["out"]

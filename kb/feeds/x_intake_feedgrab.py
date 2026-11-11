@@ -10,8 +10,8 @@ def run(intake):
         return x_feedgrab.harvest(
             [(handle, floor)],
             binary=intake.settings.get('x_feedgrab_bin', ''),
-            data_dir=str(x_channels.FEEDGRAB_HOME / 'sessions'),
-            workdir=str(x_channels.FEEDGRAB_HOME / 'work'), budget=deadline - time.monotonic(),
+            data_dir=str(x_channels.feedgrab_home() / 'sessions'),
+            workdir=str(x_channels.feedgrab_home() / 'work'), budget=deadline - time.monotonic(),
             should_stop=intake.should_stop, complete_articles=False,
             account_seconds=account_seconds)[handle]
 

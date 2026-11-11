@@ -20,15 +20,12 @@ from tests.headless import probe_env, requires_headless, run_probe
 from tests.test_extract_no_body import NoBodyBase, REAL, STUB
 from tests.test_feed_fulltext import FullTextCase
 
-_connect = store.connect
-
 
 class FailureSourceTests(FullTextCase):
     def setUp(self):
         super().setUp()
         self.serial = 0
         for replacement in (
-                patch.object(config, 'VAULT_ROOT', self.root / 'vault'),
                 patch.dict(pipeline_state._state, {'stop_requested': False}),
                 patch.object(sync, '_stage'),
                 patch.object(pipeline_stages, '_stage'),
@@ -55,7 +52,7 @@ class FailureSourceTests(FullTextCase):
         source, key, entry = self.add(kind)
         sync.export(kind)
         row = self.row(key)
-        conn = _connect(config.DB_PATH)
+        conn = store.connect()
         try:
             conn.execute('INSERT INTO documents(path,source,title,url) VALUES(?,?,?,?)',
                          (row['path'], kind, entry['title'], entry['url']))
@@ -143,15 +140,14 @@ class FailureSourceTests(FullTextCase):
                     options = ({'side_effect': outcome} if isinstance(outcome, Exception)
                                else {'return_value': outcome})
                     stats = pipeline_stages._new_extract_stats()
-                    with patch.object(store, 'connect', side_effect=lambda: _connect(config.DB_PATH)), \
-                         patch.object(pipeline_stages, '_extract_one', **options):
+                    with patch.object(pipeline_stages, '_extract_one', **options):
                         pipeline_stages._extract_pass('', stats)
                     report = stats['failures'][document['path']]
                     self.assertEqual(entry['url'], report['url'])
                     self.assertEqual(self.report_ref(kind, key, entry), report['drop'])
                 get_collector(kind).drop_item(report['drop'])
-                self.assertFalse((config.VAULT_ROOT / document['path']).exists())
-                conn = _connect(config.DB_PATH)
+                self.assertFalse((config.vault_root() / document['path']).exists())
+                conn = store.connect()
                 try:
                     self.assertEqual([], extract.pending_docs(conn))
                 finally:
@@ -189,8 +185,7 @@ class FailureSourceTests(FullTextCase):
             raise RuntimeError('late model failure')
 
         stats = pipeline_stages._new_extract_stats()
-        with patch.object(store, 'connect', side_effect=lambda *args: _connect(config.DB_PATH)), \
-             patch.object(pipeline_stages, '_extract_one', side_effect=late_failure):
+        with patch.object(pipeline_stages, '_extract_one', side_effect=late_failure):
             pipeline_stages._extract_pass('', stats)
         report = stats['failures'][document['path']]
         self.assertEqual(self.report_ref('social', key, entry), report.get('drop'))

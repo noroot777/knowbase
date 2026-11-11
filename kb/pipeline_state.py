@@ -16,7 +16,7 @@ from datetime import datetime
 
 from kb import pipeline_lanes as _lanes
 from kb import pipeline_open as _open
-from kb.config import DATA_DIR
+from kb import config
 # 留档口径(留几天、超了削什么)在它自己那个模块里;`history_keep_days` 是面板那句
 # 「保留最近 N 天」的公开入口,这里只是过一道(端点走 `kb.pipeline`)。
 from kb.pipeline_retention import history_keep_days as history_keep_days
@@ -50,17 +50,20 @@ from kb.pipeline_persist import (
     same_round as same_round,    # 同上:起跑核对问「这两份是不是同一轮」也过它
 )
 
-_STATE_FILE = DATA_DIR / "pipeline_state.json"
 
-# 给人翻的那几轮,**单独一个文件**。不和 `_STATE_FILE` 合并:那一份喂的是「重试
+def _state_file():
+    return config.data_dir() / "pipeline_state.json"
+
+
+# 给人翻的那几轮,**单独一个文件**。不和 `_state_file()` 合并:那一份喂的是「重试
 # 失败项」的范围派生(`pipeline_retry` 从它恢复 crawl_filter / export_filter /
 # 失败名单),而那条路径读错一个字段的后果是**静默不抓** —— 用户点重试、面板报
 # 「已跳过」,该补的那几条一个都没抓(见 docs/decisions/retry-scope.md)。拿一条
 # 不可恢复的路径去换一个只读展示不值,所以那份文件的形状一个字节都没动,代价是
 # 最新那一轮在两处各存一份(约 6 KB),有意的冗余。
 def _open_file():
-    """开工标记也在 `_STATE_FILE` 旁边,**派生,理由同上**。"""
-    return _STATE_FILE.with_name(f"{_STATE_FILE.stem}_open{_STATE_FILE.suffix}")
+    """开工标记也在 `_state_file()` 旁边,**派生,理由同上**。"""
+    return _state_file().with_name(f"{_state_file().stem}_open{_state_file().suffix}")
 
 
 def mark_open(run: dict) -> str:
@@ -274,7 +277,7 @@ def _next_seq() -> int:
 
 def _saved_round_strict() -> dict | None:
     """状态文件里那一轮的**严格版**,口径同上。发号和恢复共用它。"""
-    raw = _load_json_strict(_STATE_FILE)
+    raw = _load_json_strict(_state_file())
     if not _state_shape_ok(raw):
         raise ValueError(f'状态文件形状不对：{type(raw).__name__}')
     return raw
@@ -293,7 +296,7 @@ def _write_state(payload: dict) -> None:
     读的那一端只能当"读不出",而旧那份已经被截掉了,两份都没了。
     口径只有一份:普通一轮和批次汇总都过这里(`pipeline_persist._write_atomic`)。
     """
-    _write_atomic(_STATE_FILE, _dump_bytes(payload))
+    _write_atomic(_state_file(), _dump_bytes(payload))
 
 
 
@@ -340,13 +343,13 @@ def load_last_run() -> dict | None:
 
     只在**重启之后**该直接用它 —— 活着的进程里请用 `last_result()`,理由在那边。
     """
-    raw = _load_json(_STATE_FILE)
+    raw = _load_json(_state_file())
     return raw if isinstance(raw, dict) else None
 
 
 # 恢复的结果:'' = 还没恢复成功(**也包括这次读不通,下一次还要再试**),
-# 'ok' = 已经恢复完,或者确认这个库从没跑过。**懒做,不在模块级做** ——
-# `_STATE_FILE` 的位置测试要 patch,模块 import 那一刻读到的是生产那一份。
+# 'ok' = 已经恢复完,或者确认这个库从没跑过。**懒做,不在模块级做**(数据目录
+# 调用时才解析,见 `kb.config`)。
 _restored = ''
 
 # 恢复得不完整时记一笔:历史能证明有更新的一轮,而那一轮的**重试派生范围**

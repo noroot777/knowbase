@@ -11,7 +11,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import filelock, maintenance
+from kb import config, filelock, maintenance
 from kb.collectors import FetchScope
 from kb.feeds import registry as reg, x_account, x_browser, x_channels, x_cooldown, x_intake
 from kb.feeds import x_intake_blocks as blocks, x_intake_metrics, x_intake_store as store
@@ -45,7 +45,7 @@ class PhaseDeliveryTests(RuntimeFixture):
     def blocked_observation_write(self):
         real = store.set_block
         def locked(source, event):
-            lockfile = maintenance.DATA_DIR / maintenance.LOCK_NAME
+            lockfile = config.data_dir() / maintenance.LOCK_NAME
             lockfile.parent.mkdir(parents=True, exist_ok=True)
             with lockfile.open('a+') as held:
                 filelock.flock(held, filelock.LOCK_EX)

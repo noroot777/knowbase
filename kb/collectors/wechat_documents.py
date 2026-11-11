@@ -17,9 +17,9 @@ def identity(link: str) -> str:
 
 
 def _path(source: str, relative: str) -> Path:
-    vault = config.VAULT_ROOT.resolve()
+    vault = config.vault_root().resolve()
     root = (vault / 'source' / source).resolve()
-    path = (config.VAULT_ROOT / relative).resolve()
+    path = (config.vault_root() / relative).resolve()
     if (Path(relative).is_absolute() or not root.is_relative_to(vault)
             or not path.is_relative_to(root) or path.suffix != '.md'):
         raise CollectorError('导出路径不属于这一公众号来源，未执行清理')
@@ -51,16 +51,16 @@ def cleanup(link: str, sources: tuple[str, ...]) -> None:
     sources = tuple(dict.fromkeys((*sources, *config.SOURCE_GROUPS['gzh'])))
     relatives = set()
     for source in sources:
-        root = config.VAULT_ROOT / 'source' / source
+        root = config.vault_root() / 'source' / source
         for candidate in root.rglob('*.md'):
-            relative = str(candidate.relative_to(config.VAULT_ROOT))
+            relative = str(candidate.relative_to(config.vault_root()))
             path = _path(source, relative)
             meta, _ = parse_frontmatter(read_md_text(path))
             if identity(str(meta.get('url') or '')) == target:
                 path.unlink()
                 relatives.add(relative)
-    if config.DB_PATH.is_file():
-        conn = store.connect(config.DB_PATH)
+    if config.db_path().is_file():
+        conn = store.connect()
         try:
             marks = ','.join('?' for source in sources)
             for row in conn.execute(f'SELECT path,source,url FROM documents WHERE source IN ({marks})',

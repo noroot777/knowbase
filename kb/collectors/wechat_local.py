@@ -112,7 +112,7 @@ def _receipt(event: dict) -> frozenset[Fetched] | None:
     **没有 `items` 这个键一律 None**,哪怕事件本身是成功的:那说明
     `KB_COLLECTOR_DIR` 指着一份还不打清单的旧采集器,它写了多少篇我们不知道。
     """
-    from kb.config import VAULT_ROOT
+    from kb import config
     from kb.fetch_rounds import text_field
 
     out = str(event.get("out") or "")
@@ -120,7 +120,7 @@ def _receipt(event: dict) -> frozenset[Fetched] | None:
     if not out or not isinstance(rows, list):
         return None
     try:
-        prefix = Path(out).resolve().relative_to(Path(VAULT_ROOT).resolve())
+        prefix = Path(out).resolve().relative_to(Path(config.vault_root()).resolve())
     except (OSError, ValueError):
         return None
     got = []

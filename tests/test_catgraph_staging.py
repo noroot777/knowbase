@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "scripts" / "wiki"))
 import build_catgraph as B  # noqa: E402
 import taxonomy as T  # noqa: E402
 
+from kb import config  # noqa: E402
 from tests.test_catgraph import _group  # noqa: E402
 
 # 子进程:判完 20 条全 X,暂存刚落盘就被「杀掉」(还没跑到 finish() 的质量判定)
@@ -40,8 +41,9 @@ from pathlib import Path
 sys.path.insert(0, {repo!r})
 sys.path.insert(0, {wiki!r})
 import build_catgraph as B, taxonomy as T
+from kb import config
 from tests.test_catgraph import _group
-T.CACHE_DIR = Path(sys.argv[1])
+config.sandbox(data_dir=Path(sys.argv[1])).start()
 
 def fake(prompt, model, **kw):
     rows = re.findall(r"^(\\d+)\\. (\\S+) ::", prompt, re.M)
@@ -68,9 +70,8 @@ class StagingIdentityTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        old = T.CACHE_DIR
-        T.CACHE_DIR = root / "data"
-        self.addCleanup(lambda: setattr(T, "CACHE_DIR", old))
+        box = config.sandbox(data_dir=root / "data").start()
+        self.addCleanup(box.stop)
         self.out_dir = root / "vault"
         self.out_dir.mkdir()
         self.page = self.out_dir / B.VIEWS["skills"]["out"]
@@ -97,7 +98,7 @@ class StagingIdentityTest(unittest.TestCase):
                 "items": {k: {"c": v, "n": k} for k, v in codes.items()}}
         if runs is not None:
             body["runs"] = runs
-        T.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        config.data_dir().mkdir(parents=True, exist_ok=True)
         self.stage.write_text(json.dumps(body, ensure_ascii=False),
                               encoding="utf-8")
 
@@ -107,7 +108,7 @@ class StagingIdentityTest(unittest.TestCase):
         child.write_text(
             CRASH_CHILD.format(repo=str(REPO), wiki=str(REPO / "scripts" / "wiki")),
             encoding="utf-8")
-        r = subprocess.run([sys.executable, str(child), str(T.CACHE_DIR),
+        r = subprocess.run([sys.executable, str(child), str(config.data_dir()),
                             str(self.out_dir)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 99, r.stderr)        # 确实是「被杀」走的
         staged = T.load_raw(T.SKILLS, self.stage)[0]

@@ -16,14 +16,15 @@ from typing import Iterator
 
 import yaml
 
-from kb.config import SOURCES, VAULT_ROOT, Source
+from kb import config
+from kb.config import Source
 from kb.scan_evidence import DocumentEvidence, capture
 from kb.scan_status import ScanReport, stat_signature
 
 
 @dataclass
 class Doc:
-    path: str                # 相对 VAULT_ROOT 的路径(索引主键)
+    path: str                # 相对 vault 根的路径(索引主键)
     source: str              # 来源标识
     title: str
     account: str             # 公众号名/频道名
@@ -180,12 +181,7 @@ def doc_from_text(text: str, md_path: Path, src: Source,
     收据就签在一份没人索引过的东西上 —— 而签错不可恢复。**口径只有这一份,
     两个消费方都过它。**
 
-    **`rel_path` 给了就直接用,不去 `relative_to(VAULT_ROOT)` 算。** 生产里
-    `scanner.VAULT_ROOT` 和 `extract.VAULT_ROOT` 是同一个值,可夹具各打桩哪一个
-    全凭各自的需要(`tests/promo_delivery_fixture.py` 只打 `extract` 那一份)——
-    让这个函数去比两个模块级常量,等于把判据押在「这两处在每个夹具里都一起被
-    打桩」上,而失配时它抛的是 `ValueError: not in the subpath`:登记那一步整个
-    炸掉,看上去像是回写坏了。调用方手里本来就有那个相对路径。
+    `rel_path` 给了就直接用:调用方手里本来就有那个相对路径,不再算一遍。
 
     `parsed` 是调用方已经拆好的 `parse_frontmatter(text)`(`_doc_from_file` 校验时
     解析过一遍),给了就不再解析 —— 每篇只解析一次,扫全库的开销才不翻倍。
@@ -202,7 +198,7 @@ def doc_from_text(text: str, md_path: Path, src: Source,
 
     return Doc(
         path=rel_path if rel_path is not None
-        else str(Path(os.path.abspath(md_path)).relative_to(Path(os.path.abspath(VAULT_ROOT)))),
+        else str(Path(os.path.abspath(md_path)).relative_to(Path(os.path.abspath(config.vault_root())))),
         source=str(fm.get("source") or src.name),
         title=title,
         account=account,
@@ -223,7 +219,7 @@ READ_ERRORS = (OSError, UnicodeError, ValueError, yaml.YAMLError)
 
 
 def _doc_from_file(md_path: Path, src: Source) -> Doc:
-    lineage = capture(md_path, src.root, VAULT_ROOT)
+    lineage = capture(md_path, src.root, config.vault_root())
     before = stat_signature(md_path.stat())
     text = md_path.read_text(encoding="utf-8")
     if before != stat_signature(md_path.stat()):
@@ -241,7 +237,7 @@ def _doc_from_file(md_path: Path, src: Source) -> Doc:
         if metadata is not None and not isinstance(metadata, dict):
             raise ValueError("frontmatter 不是映射")
         parsed = (metadata or {}, text[match.end():])
-    if lineage != capture(md_path, src.root, VAULT_ROOT):
+    if lineage != capture(md_path, src.root, config.vault_root()):
         raise ValueError('读取原文期间目录身份发生变化')
     doc = doc_from_text(text, md_path, src, parsed=parsed)
     doc.scan_evidence = DocumentEvidence(
@@ -258,7 +254,7 @@ def iter_md(sources: list[Source] | None = None, *,
     一个路径清单去读上万篇正文。`scan_all` 和 `vault_census` 过它。
     """
     report = report if report is not None else ScanReport()
-    report.start(sources if sources is not None else SOURCES, VAULT_ROOT)
+    report.start(sources if sources is not None else config.sources(), config.vault_root())
     yield from report.iter_md()
 
 

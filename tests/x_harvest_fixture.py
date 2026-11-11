@@ -10,7 +10,7 @@ def prefetched(reader):
     def automatic(sources, settings, **options):
         channel = x_channels.channel_of(settings)
         jobs = [(x_channels._handle(source), x_channels.watermark(source, channel)) for source in sources]
-        return reader(jobs, profile=str(x_channels.BROWSER_PROFILE),
+        return reader(jobs, profile=str(x_channels.browser_profile()),
                       chrome_path=settings.get('x_chrome_path', ''), attach=channel == x_channels.ATTACH,
                       **options)
 

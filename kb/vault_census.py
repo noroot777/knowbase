@@ -30,7 +30,7 @@ from kb.scan_status import stat_signature
 
 @dataclass(frozen=True)
 class Entry:
-    path: str            # 相对 VAULT_ROOT,同 `Doc.path`
+    path: str            # 相对 vault 根,同 `Doc.path`
     source: str          # 同 `Doc.source`
     content_hash: str    # 同 `Doc.content_hash`
 

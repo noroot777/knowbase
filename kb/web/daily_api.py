@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from kb import daily, daily_run, daily_trans, fetch_rounds
 from kb.config import ScheduleUnreadable
-from kb.web.common import VAULT_NAME, unreadable_config
+from kb.web.common import vault_name, unreadable_config
 
 router = APIRouter(prefix='/api/daily')
 
@@ -243,4 +243,4 @@ def translations(body: TranslationsRequest):
     面板按回包在出处编号后面补一个入口,点开从左边滑出阅读器读 vault 里那一篇。
     **没有的那些一个字都不说** —— 回包里只有找到的,别的照旧只有原文链接。
     """
-    return {'docs': daily_trans.translations(body.urls), 'vault': VAULT_NAME}
+    return {'docs': daily_trans.translations(body.urls), 'vault': vault_name()}

@@ -24,7 +24,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
-from kb import daily, daily_carry, fetch_rounds, llm, llm_stages
+from kb import daily, fetch_rounds, llm, llm_stages
 from kb import pipeline_batch, store
 from kb import pipeline_state as ps
 from tests.fetch_rounds_fixture import BOOK, T, _Base
@@ -418,14 +418,10 @@ class FetchFactIsNotReportFactTests(_Base):
     def setUp(self):
         super().setUp()
         self.db = self.root / 'kb.db'
-        connect = store.connect
-        self.conn = connect(self.db)
+        self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
-        for p in (patch.object(daily, 'VAULT_ROOT', self.vault),
-                  patch.object(store, 'connect', lambda *a, **k: connect(self.db)),
-                  patch.object(llm_stages, 'stage_model',
+        for p in (patch.object(llm_stages, 'stage_model',
                                Mock(return_value=llm.Model('openai', 'm'))),
-                  patch.object(daily_carry, 'DATA_DIR', self.root),
                   patch.object(llm, 'chat',
                                Mock(return_value='## 今日要点\n\n- **有事**:说明 [1]'))):
             p.start(); self.addCleanup(p.stop)

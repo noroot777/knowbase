@@ -18,9 +18,13 @@ import threading
 from copy import deepcopy
 from datetime import datetime
 
-from kb.config import DATA_DIR, write_config_file
+from kb import config
+from kb.config import write_config_file
 
-STATE_FILE = DATA_DIR / 'daily_last_run.json'
+
+def state_file():
+    return config.data_dir() / 'daily_last_run.json'
+
 
 _lock = threading.RLock()
 
@@ -133,7 +137,7 @@ def _save_last_run() -> None:
     # 再写)。这一份只供面板显示「上次那一轮」,所以写不进去照旧只是吞掉 ——
     # 但盘上原来那份要留着,不然面板上那一块会从"上次跑过"变成"从没跑过"。
     try:
-        write_config_file(STATE_FILE, {
+        write_config_file(state_file(), {
             k: _state[k] for k in ('date', 'since', 'until', 'sync', 'trigger', 'started_at',
                                    'finished_at', 'settled_at', 'error', 'channels',
                                    'result', 'log')})
@@ -143,7 +147,7 @@ def _save_last_run() -> None:
 
 def _load_last_run() -> dict | None:
     try:
-        return json.loads(STATE_FILE.read_text(encoding='utf-8'))
+        return json.loads(state_file().read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError):
         return None
 

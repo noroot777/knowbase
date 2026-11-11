@@ -16,7 +16,7 @@ from kb import favbrain, llm, store
 from kb.favorite_metadata import FAVORITE_DOCUMENT_COLUMNS, FAVORITE_DOCUMENT_JOIN
 from kb.maintenance import LockBusy, maintenance_lock
 from kb.scanner import body_version
-from kb.web.common import VAULT_NAME, read_doc_text, now as _now
+from kb.web.common import vault_name, read_doc_text, now as _now
 from kb.web.model_settings import SettingsWriteRequest, write_settings
 
 router = APIRouter()
@@ -314,7 +314,7 @@ def api_favorites(status: str = "inbox"):
         ).fetchall()
         favorites = []
         for r in rows:
-            item = {**dict(r), "vault": VAULT_NAME, "action": None}
+            item = {**dict(r), "vault": vault_name(), "action": None}
             # path 为空时前端那套 docLink/obsLink 会拼出 `/doc/undefined`,
             # 一律给空串,由前端按 origin 走自己那条回跳。
             item["path"] = item["path"] or ""

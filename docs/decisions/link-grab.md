@@ -243,9 +243,7 @@ skill `kb-grab`。准入那八道和订阅正文补抓共用一份,补抓那一�
   导出」的条目,靠定时同步兜,那是时间问题不是永久卡住。
 - **查重只问 `feed_items`,不问 kb.db 的 `documents`**:公众号那棵树在后者,所以真能直接读到的绿泡泡
   文章答不出「公众号那边收过了」,会在收件桶里再落一份。
-- 回归 `tests/test_grab_store.py`(夹具 `tests/grab_fixtures.py`)。**这一组的 `setUp` 要把
-  `config.DB_PATH` 和 `config.VAULT_ROOT` 也指到临时目录**(否则「索引进去了没有」问的是生产库),
-  `index_doc` 夹具要把 vault 文件和 `documents.content_hash` 两边一起摆上。
+- 回归 `tests/test_grab_store.py`(夹具 `tests/grab_fixtures.py`)。`index_doc` 夹具要把 vault 文件和 `documents.content_hash` 两边一起摆上。
 
 ### 受控重抓与条件替换(`grab.replace`)
 

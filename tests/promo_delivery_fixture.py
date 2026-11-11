@@ -26,9 +26,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from kb import extract, maintenance, scanner, store      # noqa: E402
-
-_REAL_CONNECT = store.connect
+from kb import config, extract, scanner, store          # noqa: E402
 
 
 PATH = "source/dr-gzh/ad.md"
@@ -41,9 +39,8 @@ class _Vault(unittest.TestCase):
     """一篇已经判过、也已经索引过的文档:库里有行、chunks 有正文、vault 有 md。
 
     和 `test_promo_recheck._Fixture` 的差别只在它要能跑真实 `cmd_run` 的几条
-    命令行入口,所以把那几样打桩收在 `env()` 一处(范围覆盖到工作线程跑完 ——
-    `store.connect` 的替身提前恢复的话,还在跑的线程会连到真实的
-    `$KB_DATA_DIR/kb.db`,把夹具文档写进共享库、带红别的测试文件)。
+    命令行入口:数据目录和 vault 由 `setUp` 里那一个 `config.sandbox` 管到用例
+    收尾(工作线程跑完之后才换回),模型那几样打桩收在 `env()` 一处。
     """
 
     def setUp(self):
@@ -55,10 +52,10 @@ class _Vault(unittest.TestCase):
         self.vault = self.root / "vault"
         (self.vault / "source" / "dr-gzh").mkdir(parents=True)
         self.md = self.vault / PATH
-        self.conn = _REAL_CONNECT(self.db)
-        enter = mock.patch.object(extract, "VAULT_ROOT", self.vault)
-        enter.start()
-        self.addCleanup(enter.stop)
+        box = config.sandbox(data_dir=self.root, vault_root=self.vault)
+        box.start()
+        self.addCleanup(box.stop)
+        self.conn = store.connect(self.db)
         self.addCleanup(self._tmp.cleanup)
         self.addCleanup(self.conn.close)
 
@@ -112,9 +109,6 @@ class _Vault(unittest.TestCase):
     def env(self, *, reply: str | None = None, judge=None):
         out = _io.StringIO()
         with contextlib.redirect_stdout(out), \
-             mock.patch.object(store, "connect",
-                               lambda *a, **k: _REAL_CONNECT(self.db)), \
-             mock.patch.object(maintenance, "DATA_DIR", self.root), \
              mock.patch("kb.llm_stages.stage_model", return_value="stub"), \
              mock.patch("kb.llm.chat", return_value=reply or "{}"):
             if judge is None:

@@ -129,7 +129,7 @@ class HttpRecoveryTests(unittest.TestCase):
 class CheckConnectionRecoveryTests(ChannelBase):
     def test_real_route_reports_core_retry_recovery_and_loading_dom_causes(self):
         self.settings(x_channels.BROWSER)
-        cookies = x_channels.BROWSER_PROFILE / 'Default' / 'Cookies'
+        cookies = x_channels.browser_profile() / 'Default' / 'Cookies'
         cookies.parent.mkdir(parents=True)
         cookies.touch()
         for changes, events, ready, phrase in [

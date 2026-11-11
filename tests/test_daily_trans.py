@@ -11,12 +11,11 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import daily_trans, store
+from kb import config, daily_trans, store
 from kb.web import daily_api
 
 
@@ -27,13 +26,10 @@ class DailyTranslationLookupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.vault = self.root / 'vault'
-        db = self.root / 'kb.db'
-        connect = store.connect
-        self.conn = connect(db)
+        box = config.sandbox(data_dir=self.root, vault_root=self.vault)
+        box.start(); self.addCleanup(box.stop)
+        self.conn = store.connect()
         self.addCleanup(self.conn.close)
-        for p in (patch.object(store, 'connect', lambda *a, **k: connect(db)),
-                  patch.object(daily_trans, 'VAULT_ROOT', self.vault)):
-            p.start(); self.addCleanup(p.stop)
 
     def doc(self, path, url, *, source='rss', title='标题', meta='', body='正文',
             on_disk=True):

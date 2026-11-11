@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from kb.config import VAULT_ROOT
+from kb import config
 from kb.feeds import registry as reg
 from kb.source_types import feed_types
 
@@ -21,7 +21,7 @@ THEMES = (
 
 
 def populate():
-    reader_dir = VAULT_ROOT / 'reader-layout'
+    reader_dir = config.vault_root() / 'reader-layout'
     reader_dir.mkdir(parents=True, exist_ok=True)
     for name in ('first', 'second'):
         (reader_dir / f'{name}.md').write_text(f'# {name}\n\n阅读器布局夹具。\n', encoding='utf-8')

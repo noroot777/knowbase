@@ -74,6 +74,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from kb import config
 from kb.feeds import sync
 from kb.feeds.x_article import lead_text, needs_article
 from kb.feeds.x_article_links import _ARTICLE_LINK, _first, _text_closed
@@ -134,7 +135,7 @@ class LinkLabelUrlTests(FeedgrabRound):
         self.assertEqual(1, len(calls.urls), '那一次询问根本没发出去')
 
         sync.export('social')
-        mds = list(sync.VAULT_ROOT.rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         md = mds[0].read_text(encoding='utf-8')
         self.assertIn(FULL, md, '导出的 md 里只有那两条链接,没有全文')
@@ -357,7 +358,7 @@ class UrlOwnBracketTests(FeedgrabRound):
         self.assertEqual(1, len(calls.urls))
 
         sync.export('social')
-        mds = list(sync.VAULT_ROOT.rglob('*.md'))
+        mds = list(config.vault_root().rglob('*.md'))
         self.assertEqual(1, len(mds), mds)
         md = mds[0].read_text(encoding='utf-8')
         self.assertIn(ref, md, '导出的 md 里那条参考地址被剪断了')

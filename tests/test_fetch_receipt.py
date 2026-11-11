@@ -447,7 +447,7 @@ class ReceiptScopeTests(_Base):
                          fetch_rounds.today(day))
         # **两处一起收口**,不是按某一个异常实例修一个调用点:vault 根自己是那个
         # 循环时(整棵 vault 挂在一条坏链接上)判据也只有「范围说不清」。
-        with patch.object(config, 'VAULT_ROOT', loop):
+        with config.sandbox(vault_root=loop):
             self.assertIsNone(fetch_rounds._scope_prefixes())
 
     def test_a_tree_that_is_not_in_the_vault_only_skips_itself(self):
@@ -455,7 +455,7 @@ class ReceiptScopeTests(_Base):
         那是「确定不算」,跳过它就行。把这一档也归成「不可确认」的话,存量配置里
         只要有一棵外挂树,每一轮抓取都永久写「条数读不出来」。"""
         outside = config.Source(name='elsewhere', root=self.root / 'outside')
-        with patch.object(config, 'SOURCES', self._sources() + [outside]):
+        with config.sandbox(sources=self._sources() + [outside]):
             day = T('2026-09-29 09:00')
             fetch_rounds.open_round('batch-a', day, seg='run-1')
             fetch_rounds.note_new('batch-a',
@@ -484,12 +484,10 @@ class FetchIsTheExportsOwnResultTests(_Base):
     def setUp(self):
         super().setUp()
         self.db = self.root / 'kb.db'
-        connect = store.connect
-        self.conn = connect(self.db)
+        self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
-        for p in (patch.object(store, 'connect', lambda *a, **k: connect(self.db)),
-                  patch.object(embedder, 'embed_pending_chunks', Mock(return_value=0))):
-            p.start(); self.addCleanup(p.stop)
+        p = patch.object(embedder, 'embed_pending_chunks', Mock(return_value=0))
+        p.start(); self.addCleanup(p.stop)
         # `running` 要一起装上:**光留着 `batch` 不等于"这一轮在跑"** —— 收尾时
         # 那两个字段是故意留下的,所以 `round_key()` 认 `running`(见它的说明)。
         ps._state.update({'running': True,

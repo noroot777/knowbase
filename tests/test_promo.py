@@ -33,7 +33,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb import aggregate, extract, scanner, search, store  # noqa: E402
+from kb import aggregate, config, extract, scanner, search, store  # noqa: E402
 
 
 class _DB(unittest.TestCase):
@@ -446,7 +446,7 @@ class BackfillWritebackTest(unittest.TestCase):
         md.write_text('---\ntitle: "广告"\ntags:\n  - source/dr-gzh\n---\n正文\n',
                       encoding="utf-8")
         cand = self._candidate(vault)
-        with mock.patch.object(extract, "VAULT_ROOT", vault):
+        with config.sandbox(vault_root=vault):
             self.assertEqual(("", True), self.mod._deliver(self.conn, cand,
                                                            {"level": "hard"}))
         self.assertIn(extract.PROMO_TAG, md.read_text(encoding="utf-8"))
@@ -467,7 +467,7 @@ class BackfillWritebackTest(unittest.TestCase):
         vault.mkdir(parents=True, exist_ok=True)
         cand = {"path": "a.md", "title": "广告", "account": "dr-gzh",
                 "version": "old", "body": "正文"}
-        with mock.patch.object(extract, "VAULT_ROOT", vault):
+        with config.sandbox(vault_root=vault):
             why, _ = self.mod._deliver(self.conn, cand,
                                        {"level": "hard"})      # 不抛
         self.assertTrue(why, "什么都没写却没说为什么")
@@ -495,7 +495,7 @@ class BackfillWritebackTest(unittest.TestCase):
         """
         vault = self._vault_with_md()
         cand = self._candidate(vault)
-        with mock.patch.object(extract, "VAULT_ROOT", vault), \
+        with config.sandbox(vault_root=vault), \
              mock.patch.object(extract, "writeback_extraction",
                                side_effect=OSError("只读文件系统")):
             self.assertEqual(("", False), self.mod._deliver(
@@ -510,7 +510,7 @@ class BackfillWritebackTest(unittest.TestCase):
         """反过来钉一边:不是交付失败的那类异常必须抛出去,不许压成一次成功。"""
         vault = self._vault_with_md()
         cand = self._candidate(vault)
-        with mock.patch.object(extract, "VAULT_ROOT", vault), \
+        with config.sandbox(vault_root=vault), \
              mock.patch.object(extract, "writeback_extraction",
                                side_effect=RuntimeError("没想到的事")):
             with self.assertRaises(RuntimeError):
@@ -568,10 +568,7 @@ class ExtractEntrypointsTest(unittest.TestCase):
                 "topics": ["ai"], "summary": "s",
                 "promo": promo or {"level": llm_level, "reason": "r"}}
         fake = lambda *a, **kw: dict(data)          # noqa: E731
-        opened = [store.connect(self.db)]
-        with mock.patch.object(extract, "VAULT_ROOT", self.vault), \
-                mock.patch.object(store, "connect",
-                                  lambda *a, **kw: opened[0]):
+        with config.sandbox(data_dir=self.root, vault_root=self.vault):
             if entry == "cli":
                 from kb import cli
                 with mock.patch.object(extract, "extract_with_llm", fake):
@@ -662,11 +659,11 @@ class ExtractEntrypointsTest(unittest.TestCase):
 
         **带明确 promo 结论的那条路现在一定会读一次** —— md 那行按库里的判定
         幂等对齐,代价就是这一次读(理由见 `extract_promo.align_promo_tag`)。
-        所以这条用例的前置是「产物里压根没有 promo 字段」:VAULT_ROOT 指向一个
+        所以这条用例的前置是「产物里压根没有 promo 字段」:vault 根指向一个
         不存在的目录,读文件就会抛,安静返回 False 才说明它压根没读。
         """
         conn = store.connect(self.db)
-        with mock.patch.object(extract, "VAULT_ROOT", self.root / "nope"):
+        with config.sandbox(vault_root=self.root / "nope"):
             self.assertFalse(extract.writeback_extraction(
                 conn, "missing.md", {"topics": [], "entities": []}))
         conn.close()

@@ -20,10 +20,13 @@ import re
 import threading
 
 from kb import llm, store
-from kb.config import DATA_DIR, VAULT_ROOT
+from kb import config
 from kb.favorite_metadata import FAVORITE_DOCUMENT_COLUMNS, FAVORITE_DOCUMENT_JOIN
 
-_TRIAGE_PATH = DATA_DIR / "fav_triage.json"
+
+def _triage_path():
+    return config.data_dir() / "fav_triage.json"
+
 
 # 片段来源的中文名。给人读的只有收藏面板那一处(`kb/static/js/fav.js` 自己有
 # 一份同样的表),这里这一份是喂给模型的 —— 没有文档的收藏拿它当"出处"。
@@ -45,12 +48,12 @@ def _read_body(path: str | None, limit: int) -> str:
 
     `path` 可以为空:日报正文、问答回答、还没导出的订阅条目收下来的片段没有
     vault 文档(见 `kb.store_migrate.FAVORITES_TABLE`)。那时行动卡只能围着引文本身
-    做 —— 拿 `VAULT_ROOT / None` 去读是 TypeError,会把整条行动卡打掉。
+    做 —— 拿 `vault_root() / None` 去读是 TypeError,会把整条行动卡打掉。
     """
     if not path:
         return ""
     try:
-        text = (VAULT_ROOT / path).read_text(encoding="utf-8", errors="replace")
+        text = (config.vault_root() / path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
     body = re.sub(r"\A---\n.*?\n---\n", "", text, count=1, flags=re.S)
@@ -208,7 +211,7 @@ def _inbox_rows():
 
 def _read_cache() -> dict:
     try:
-        return json.loads(_TRIAGE_PATH.read_text(encoding="utf-8"))
+        return json.loads(_triage_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -235,7 +238,7 @@ def run_triage() -> None:
     try:
         rows = _inbox_rows()
         if not rows:
-            _TRIAGE_PATH.write_text(json.dumps({
+            _triage_path().write_text(json.dumps({
                 "generated_at": _now(), "model": "", "fingerprint": _fingerprint(rows),
                 "data": {"hero": None, "quick": [], "deep": [], "dup": [],
                          "cold": [], "quotes": []},
@@ -290,7 +293,7 @@ def run_triage() -> None:
             if r["id"] not in seen:
                 (clean["quotes"] if r["quote"] else clean["quick"]).append(
                     r["id"] if r["quote"] else {"id": r["id"]})
-        _TRIAGE_PATH.write_text(json.dumps({
+        _triage_path().write_text(json.dumps({
             "generated_at": _now(), "model": model,
             "fingerprint": _fingerprint(rows), "data": clean,
         }, ensure_ascii=False), encoding="utf-8")

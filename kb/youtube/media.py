@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from kb.config import DATA_DIR, VIDEOS_ROOT
+from kb import config
 from kb.youtube import login, throttle, toolchain, transcripts
 from kb.youtube.diagnosis import (LOCAL, YOUTUBE, ToolFailure, diagnostics, dropped, excerpt, flooded, lost,
                                    on_disk, pump_output, record, redact, scrub, serial, translated, unique,
@@ -55,7 +55,7 @@ class PartialOutput(RuntimeError):
 def cache_dir(video_id):
     if not VIDEO_ID.fullmatch(video_id):
         raise ValueError('视频 ID 不正确')
-    path = DATA_DIR / 'youtube' / video_id
+    path = config.data_dir() / 'youtube' / video_id
     with on_disk('建不了视频缓存目录'):
         path.mkdir(parents=True, exist_ok=True)
     return path
@@ -305,7 +305,7 @@ def channel_videos(source, settings, deadline, stopped, limit=20, notes=None):
     """
     url = _channel_url(source)
     return _collect_listing(['--flat-playlist', '--playlist-end', _cap(limit), '--dump-json', url],
-                            DATA_DIR / 'youtube' / 'channels' / f"{int(source['id'])}.jsonl",
+                            config.data_dir() / 'youtube' / 'channels' / f"{int(source['id'])}.jsonl",
                             of(settings)['cookies_browser'], deadline, stopped, _listed, url, notes)
 
 
@@ -330,7 +330,7 @@ def detailed_videos(source, settings, deadline, stopped, limit=10, notes=None):
     """
     url = _channel_url(source)
     return _collect_listing(['--skip-download', '--dump-json', '--playlist-end', _cap(limit), url],
-                            DATA_DIR / 'youtube' / 'channels' / f"detail-{int(source['id'])}.jsonl",
+                            config.data_dir() / 'youtube' / 'channels' / f"detail-{int(source['id'])}.jsonl",
                             of(settings)['cookies_browser'], deadline, stopped, _detailed, url, notes)
 
 
@@ -435,8 +435,8 @@ def probe(row, settings, deadline, stopped, force=False):
     cached = None if force else fresh_metadata(directory / 'metadata.json', row['video_id'])
     if cached:
         return cached
-    if not force and VIDEOS_ROOT.is_dir():
-        for previous in sorted(VIDEOS_ROOT.glob('*' + row['video_id'] + '*')):
+    if not force and config.videos_root().is_dir():
+        for previous in sorted(config.videos_root().glob('*' + row['video_id'] + '*')):
             cached = fresh_metadata(previous / 'metadata' / 'youtube_metadata.json', row['video_id'])
             if cached:
                 return cached
@@ -495,9 +495,9 @@ def tracks(metadata, automatic=False):
 
 
 def local_transcript(video_id, duration):
-    if not VIDEOS_ROOT.is_dir():
+    if not config.videos_root().is_dir():
         return None
-    for directory in sorted(VIDEOS_ROOT.glob('*' + video_id + '*')):
+    for directory in sorted(config.videos_root().glob('*' + video_id + '*')):
         metadata = read_json(directory / 'metadata' / 'youtube_metadata.json')
         path = directory / 'subtitles' / 'source.srt'
         if not isinstance(metadata, dict) or metadata.get('id') != video_id or not path.is_file():

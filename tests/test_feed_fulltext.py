@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from kb import config, llm, maintenance
+from kb import config, llm
 from kb.collectors.feeds import FeedCollector
 from kb.feeds import fulltext, readable, registry as reg, sync, translate
 from kb.feeds.fetching import FeedError, Response
@@ -58,14 +58,10 @@ class FullTextCase(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        # 维护锁的 lockfile 在 DATA_DIR 下:不指到 tmp 的话这些用例会去 flock
-        # 生产那一个,被 kb-web 正在跑的一轮索引挂住(见 kb.maintenance)。
-        # kb.db 同理指到 tmp:导出收尾会让补抓过的条目在知识库里那份旧提取结果
-        # 作废(`fulltext.retire_stale`),不指的话这些用例写的是生产索引库。
-        for p in (patch.object(reg, 'DB_PATH', self.root / 'feeds.db'),
-                  patch.object(maintenance, 'DATA_DIR', self.root),
-                  patch.object(config, 'DB_PATH', self.root / 'kb.db'),
-                  patch.object(sync, 'VAULT_ROOT', self.root / 'vault'),
+        # 数据目录整个指到 tmp:feeds.db、维护锁的 lockfile、kb.db 都在它底下
+        # (导出收尾会让补抓过的条目在知识库里那份旧提取结果作废,
+        # `fulltext.retire_stale` 写的就是 kb.db)。
+        for p in (config.sandbox(data_dir=self.root, vault_root=self.root / 'vault'),
                   patch.object(translate, '_model', lambda: MODEL)):
             p.start(); self.addCleanup(p.stop)
         # `extract: True` 不是顺手加的:feeds 那几类来源默认不买提取(订阅级
@@ -570,7 +566,7 @@ class DefaultsTests(unittest.TestCase):
         marked = {s['name'] for s in defaults if s.get('fulltext')}
         self.assertTrue(marked, 'defaults.json 里一条聚合源都没标')
         with tempfile.TemporaryDirectory(prefix='kb-defaults-') as tmp:
-            with patch.object(reg, 'DB_PATH', P(tmp) / 'feeds.db'):
+            with config.sandbox(data_dir=tmp):
                 on = {s['name'] for s in reg.subscriptions('rss') if s['fulltext']}
                 total = len(reg.subscriptions('rss'))
         self.assertTrue(total > 1, '默认订阅没建出来')

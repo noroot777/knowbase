@@ -33,6 +33,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from kb import config
 from kb.youtube import collector, diagnosis, login, media, toolchain
 from tests.youtube_fixture import YouTubeFixture
 
@@ -53,11 +54,11 @@ class CookieStorePinned(unittest.TestCase):
         self.browser = self.root / 'browser'
         (self.browser / 'Default').mkdir(parents=True)
         (self.browser / 'Local State').write_text('{}', encoding='utf-8')
-        for attribute, value in (('_HOME', self.root),
-                                 ('DATA_DIR', self.root / 'data'),
-                                 ('_ROOTS', {'chrome': {login.platform_key(): ['browser']},
-                                             'firefox': {login.platform_key(): ['firefox']}})):
-            override = patch.object(login, attribute, value)
+        for override in (config.sandbox(data_dir=self.root / 'data'),
+                         patch.object(login, '_HOME', self.root),
+                         patch.object(login, '_ROOTS', {
+                             'chrome': {login.platform_key(): ['browser']},
+                             'firefox': {login.platform_key(): ['firefox']}})):
             override.start()
             self.addCleanup(override.stop)
 

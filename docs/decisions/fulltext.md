@@ -351,8 +351,7 @@
     `_drop_extraction` 删 `doc_tags` 共用):只摘 `topic/` 和 `entity/`,`flag/软广` 和人工 tag 留着。两处各写一遍的话
     差额会被下一轮索引原样补回去。
   - 不清 `promo_level`(重新提取时 `save_extraction` 会覆盖),也不动 `store.upsert_document` 的 `extracted_at` 语义
-    (那是全库行为,公众号文章改一个字就要重买一次提取)。kb.db 的连接现开现关、`config.DB_PATH` 现读;**测试里
-    `config.DB_PATH` 必须指到 tmp**。回归 `tests/test_fulltext_extract_stale.py`。
+    (那是全库行为,公众号文章改一个字就要重买一次提取)。kb.db 的连接现开现关。回归 `tests/test_fulltext_extract_stale.py`。
 - **一次提取的结果要和它基于的那组输入绑在一起 —— 标题 + 账号 + 正文,不只是正文**(`extract.input_fingerprint` +
   `save_extraction(..., input_seen=)`)。那两样同样进 prompt,换掉任何一样这个结论就不再是针对当前那篇文章的;而旧
   结论一落库 `extracted_at` 就设上,永久不再纠正。**两道判据各管一种时序、缺一不可**:
@@ -385,8 +384,7 @@
   - 回归 `tests/test_extraction_body_version.py`、`tests/test_input_unreadable.py`。
 - **判「还是不是同一组输入」那一族住在 `kb/extract_version.py`**(`input_fingerprint` / `model_input` / `_input_moved` /
   `_require_current_input` / `_still_indexed` / `StaleBody`),`kb.extract` **原样再导出**它们,`extract.model_input` 这些
-  写法和打桩照旧有效。**要用 `VAULT_ROOT` 一律函数内 `from kb.extract import VAULT_ROOT`** —— 夹具打桩的是
-  `extract.VAULT_ROOT`,绑成模块级全局等于在测试里读真实 vault(理由同 `kb.extract_writeback`)。
+  写法和打桩照旧有效。
 - **`documents.content_hash` 的口径是 `scanner.file_hash`**(索引、`refresh_content_hash`、版本校验共用)。**手摆
   `documents` 行的测试摆盘必须按它算 `content_hash`**,否则摆出来的是生产里不存在的「索引还没扫到」状态,落库校验会
   如实把提取作废。`_extract_pass` 的 `stats` 一律用 `pipeline_stages._new_extract_stats()` 构造,不许手抄键集合。

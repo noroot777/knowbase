@@ -17,7 +17,8 @@ import threading
 import time
 from copy import deepcopy
 
-from kb.config import DATA_DIR, announce_config_issue
+from kb import config
+from kb.config import announce_config_issue
 from kb.fetch_rounds import NoEvidence
 from kb.collectors import active_collector
 from kb.pipeline_retry import retry_failed_plan, start_retry_failed, today_failed, today_owed
@@ -539,7 +540,7 @@ def pending_counts(channel: str | None = None) -> dict:
         out["index"] = out["extract"] = None
     # 条目化待处理:gate 通过但还没拆条目的(含存量积压,手动分批消化)
     try:
-        st = json.loads((DATA_DIR / "gzh_projects_state.json")
+        st = json.loads((config.data_dir() / "gzh_projects_state.json")
                         .read_text(encoding="utf-8"))
         out["projects"] = sum(
             1 for r in st.get("docs", {}).values()

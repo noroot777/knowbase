@@ -5,6 +5,7 @@ import sqlite3
 from unittest.mock import patch
 from uuid import uuid4
 
+from kb import config
 from kb.collectors import FetchScope
 from kb.feeds import registry as reg, sync, x_browser, x_cooldown, x_feedgrab
 from kb.feeds import x_intake_store as store
@@ -148,17 +149,19 @@ class PhaseOwnershipTests(ProgressFixture):
 
 class CoverageIntervalTests(ProgressFixture):
     def test_existing_database_adds_frozen_window_end_without_replacing_old_receipts(self):
-        path = self.root / 'legacy.db'
-        with sqlite3.connect(path) as conn:
-            conn.executescript(SCHEMA.replace("window_end TEXT NOT NULL DEFAULT '', ", ''))
-            conn.execute('''INSERT INTO x_intake_sources(source_id,identity,channel,floor,latest,covered,coverage_end)
-                VALUES(999,'legacy','browser',?,?,?,?)''',
-                (self.now.isoformat(), self.now.isoformat(), self.now.isoformat(), self.now.isoformat()))
-        with patch.object(reg, 'DB_PATH', path), reg.db() as conn:
-            state = dict(conn.execute('SELECT * FROM x_intake_sources WHERE source_id=999').fetchone())
-            self.assertEqual(state['window_end'], '')
-            self.assertEqual(state['latest'], self.now.isoformat())
-            self.assertEqual(state['covered'], self.now.isoformat())
+        legacy = self.root / 'legacy'
+        legacy.mkdir()
+        with config.sandbox(data_dir=legacy):
+            with sqlite3.connect(reg.db_path()) as conn:
+                conn.executescript(SCHEMA.replace("window_end TEXT NOT NULL DEFAULT '', ", ''))
+                conn.execute('''INSERT INTO x_intake_sources(source_id,identity,channel,floor,latest,covered,coverage_end)
+                    VALUES(999,'legacy','browser',?,?,?,?)''',
+                    (self.now.isoformat(), self.now.isoformat(), self.now.isoformat(), self.now.isoformat()))
+            with reg.db() as conn:
+                state = dict(conn.execute('SELECT * FROM x_intake_sources WHERE source_id=999').fetchone())
+                self.assertEqual(state['window_end'], '')
+                self.assertEqual(state['latest'], self.now.isoformat())
+                self.assertEqual(state['covered'], self.now.isoformat())
 
     def test_prepare_reopens_gap_after_window_advances_not_from_a_note(self):
         self.accept('history')

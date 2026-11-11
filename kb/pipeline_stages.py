@@ -666,7 +666,6 @@ def _extract_pass(label: str, stats: dict) -> None:
 # `tests/test_index_lock.py` 都按这里取。**打桩要打在那边**(那几个函数查的是它自己
 # 的全局名字,在这里 patch 拦不住 —— 名字带的是绑定不是引用)。
 from kb.pipeline_wiki_stages import (        # noqa: E402 - 再导出,见上
-    VIDEOS_DIR as VIDEOS_DIR,
     WIKI_DAILY as WIKI_DAILY,
     _fail_wiki as _fail_wiki,
     _ingest_pass as _ingest_pass,

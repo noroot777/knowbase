@@ -474,7 +474,7 @@ class RecheckCapabilityTests(CapabilityCase):
         而唯一那份有用的备份就躺在同一个目录里。名字也要分得开:平铺式再取
         `parent.name` 会把几份备份一起叫成「backups」。
         """
-        root = reg.DB_PATH.parent / 'backups'
+        root = reg.db_path().parent / 'backups'
         (root / '2026-10-09').mkdir(parents=True, exist_ok=True)
         nested, flat = root / '2026-10-09' / 'feeds.db', root / 'feeds-20261021.db'
         for path, when in ((nested, 1760000000), (flat, 1761000000)):

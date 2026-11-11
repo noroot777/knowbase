@@ -254,7 +254,7 @@ class OptionalMetricsTests(RuntimeFixture):
     def test_an_actual_competing_sqlite_writer_only_blocks_the_statistics_insert(self):
         save = store.save_metrics
         def competing_writer(*args):
-            connection = sqlite3.connect(reg.DB_PATH, isolation_level=None)
+            connection = sqlite3.connect(reg.db_path(), isolation_level=None)
             try:
                 connection.execute('BEGIN IMMEDIATE')
                 save(*args)

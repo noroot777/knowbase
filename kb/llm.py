@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kb import filelock
-from kb.config import DATA_DIR
+from kb import config
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,11 @@ _ENV_KEY = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 _ENV_URL = {"anthropic": "ANTHROPIC_BASE_URL", "openai": "OPENAI_BASE_URL"}
 PROVIDERS = tuple(_ENV_KEY)          # 供应商全集,面板与 llm_stages 都按它遍历
 PROVIDER_LABEL = {"anthropic": "Anthropic / Claude", "openai": "OpenAI / GPT"}
-_SECRETS_PATH = DATA_DIR / "secrets.json"
+
+
+def _secrets_path() -> Path:
+    return config.data_dir() / "secrets.json"
+
 
 _clients: dict[str, object] = {}
 _settings_view = contextvars.ContextVar("llm_settings_view", default=None)
@@ -120,7 +124,7 @@ def _file_secrets() -> dict:
     if snapshot is not None:
         return copy.deepcopy(snapshot)
     try:
-        return json.loads(_SECRETS_PATH.read_text(encoding="utf-8"))
+        return json.loads(_secrets_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -164,15 +168,15 @@ def _save_secrets(data: dict) -> None:
     同一个文件,先 rename 的那个把它搬走,后一个当场 FileNotFoundError。进程内
     的锁挡得住同进程的并发,挡不住 kb-web 和一个命令行脚本同时存盘。
     """
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(_SECRETS_PATH.parent),
-                                    prefix=_SECRETS_PATH.name + ".", suffix=".tmp")
+    config.data_dir().mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(_secrets_path().parent),
+                                    prefix=_secrets_path().name + ".", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
         tmp.chmod(0o600)   # 先收权限再就位,别留一个短暂可读的窗口
-        tmp.replace(_SECRETS_PATH)
+        tmp.replace(_secrets_path())
     except BaseException:
         tmp.unlink(missing_ok=True)   # 失败不留垃圾文件
         raise
@@ -217,7 +221,7 @@ def _settings_guard() -> Iterator[None]:
             finally:
                 _lock_depth -= 1
             return
-        lock_path = _SECRETS_PATH.with_name(_SECRETS_PATH.name + ".lock")
+        lock_path = _secrets_path().with_name(_secrets_path().name + ".lock")
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:

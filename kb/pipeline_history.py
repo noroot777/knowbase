@@ -5,12 +5,12 @@
 
 **从 `kb/pipeline_state.py` 拆出来只因为行数**(那边贴着 700 行上限),整段逐符号
 搬过来、一个判据都没改。这一层没有自己的可变状态:要什么都在调用那一刻问
-`pipeline_state`(`_STATE_FILE` 的位置、内存里那份终态),所以**依赖方向是
+`pipeline_state`(`_state_file()` 的位置、内存里那份终态),所以**依赖方向是
 `pipeline_state` → 本模块,一路单向** —— 那边在模块级 import 本模块并把这几个名字
 再导出一次(`ps.load_history` / `ps._save_history` / `ps._history_file` 这几个名字
 几十处在用,包括测试的打桩点),所以本模块**只许在函数体里**反过来取它。
 
-两份落盘的分工写在 `pipeline_state` 里 `_STATE_FILE` 那段注释上:状态文件喂
+两份落盘的分工写在 `pipeline_state` 里 `_state_file()` 那段注释上:状态文件喂
 「重试失败项」的范围派生,这一份只给人翻。
 """
 from __future__ import annotations
@@ -31,17 +31,10 @@ from kb.pipeline_retention import prune_history, shed_bulk
 
 
 def _history_file():
-    """历史文件就在 `_STATE_FILE` 旁边。
-
-    **从它派生,不另立一个模块变量**:测试隔离落盘状态时 patch 的是 `_STATE_FILE`
-    (`tests/test_pipeline_stop.py` 那一套),另立一个的话每个走到 `_end_run()` 的
-    测试都得记着再 patch 一次 —— 漏掉的那个会去写**生产**那份历史,而漏没漏在
-    测试输出上一个字都看不见(同 `maintenance.DATA_DIR` 那条)。派生之后隔离点
-    只有一个,不可能漏。
-    """
+    """历史文件就在 `_state_file()` 旁边,名字从它派生。"""
     from kb import pipeline_state as ps            # 延迟:方向单向,见模块头
-    return ps._STATE_FILE.with_name(
-        f"{ps._STATE_FILE.stem}_runs{ps._STATE_FILE.suffix}")
+    return ps._state_file().with_name(
+        f"{ps._state_file().stem}_runs{ps._state_file().suffix}")
 
 
 def _history_rounds_strict() -> list[dict]:

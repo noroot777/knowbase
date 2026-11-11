@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import time
 import unittest
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -446,16 +447,30 @@ class StartupIsolationTests(RetryScopeBase):
     判据一律是**后果**:哪几个阶段真的跑起来了、哪几个来源真的被抓了。
     """
 
+    @contextmanager
     def broken_db(self):
         """把订阅库换成一个**目录**:`reg.db()` 那句 connect 当场抛
         `OperationalError: unable to open database file`。
 
-        不能"指到一个不存在的目录" —— `reg.db()` 自己会 `mkdir(parents=True)`,
-        那样它照样连得上一个空库。
+        不能只把库文件拿走 —— `reg.db()` 照样连得上一个新建的空库。库文件(连同
+        WAL 的两个伴生文件)先挪到一旁、原地摆一个同名目录,退出时原样挪回。
+        数据目录不换:上一轮的结果和当日账本都在里面,启动路径要读。
         """
-        path = self.root / 'broken-feeds.db'
+        path = reg.db_path()
+        aside = self.root / 'feeds-aside'
+        aside.mkdir()
+        moved = [p for p in (path, path.with_name(path.name + '-wal'),
+                             path.with_name(path.name + '-shm')) if p.exists()]
+        for p in moved:
+            p.rename(aside / p.name)
         path.mkdir()
-        return patch.object(reg, 'DB_PATH', path)
+        try:
+            yield
+        finally:
+            path.rmdir()
+            for p in moved:
+                (aside / p.name).rename(p)
+            aside.rmdir()
 
     def index_only_round(self):
         """摆一轮「crawl 全成功、只有 index 失败」的已完成运行。"""

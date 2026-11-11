@@ -2,8 +2,8 @@
 
 从 `x_login_import` 拆出来的一层(那个文件到了 700 行上限)。只放**纯函数和词表**:
 不碰 profile、不读留痕、不认识 CDP,所以这一层改文案不必重跑浏览器那一组。
-留痕(`LEDGER`)、`state()`、`summary()` 仍在 `x_login_import` 里 —— 它们有模块状态,
-而测试是 `patch.object(x_login_import, 'LEDGER', …)` 打桩的,搬过来等于让那个桩静默失效。
+留痕(`ledger()`)、`state()`、`summary()` 仍在 `x_login_import` 里 —— 它们有模块状态,
+而测试是 `patch.object(x_login_import, 'ledger()', …)` 打桩的,搬过来等于让那个桩静默失效。
 
 `x_login_import` 用 `from` 导入这几个名字,所以 `patch.object(x_login_import, '_detail', …)`
 照旧生效(它改的是调用方自己那张名字表)。

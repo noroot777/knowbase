@@ -6,7 +6,7 @@
 一块:全是纯函数、没有模块级可变状态、也没有被任何测试打桩
 (`API` / `PAGE_WAIT` / `BROWSER_FALLBACK` / `MAX_CHARS` / `render` / `fetch`
 都被 `patch.object(x_article, …)` 改过,所以**一个都没搬** —— 搬走之后打桩只
-改到一份副本,口径同 `taxo_tables.py` 那条 `CACHE_DIR`)。`x_article` 把这里的
+改到一份副本)。`x_article` 把这里的
 名字原样 import 回自己的模块全局,所以 `x_article._code_body` 这类直测照旧有效。
 
 **这一族回答的是同一个问题:第三方回包在这个位置给的东西合不合格。** 两档,

@@ -27,7 +27,7 @@ import re
 import sys
 from pathlib import Path
 
-from kb.config import DATA_DIR
+from kb import config
 from kb.youtube.diagnosis import CAPPED, COOKIES, LOCAL, YOUTUBE, record, serial, shown
 
 DEFAULT = 'chrome'
@@ -216,7 +216,7 @@ def cookie_view(spec: str) -> dict:
                 'reason': '没在这个浏览器的 profile 一级找到 cookie 主库'}
     # 主库在 `<profile>/Network/Cookies` 还是 `<profile>/Cookies`,profile 目录都往上数一级到它。
     source = store.parent.parent if store.parent.name == 'Network' else store.parent
-    view = DATA_DIR / 'youtube' / 'cookie-view' / browser_of(spec)
+    view = config.data_dir() / 'youtube' / 'cookie-view' / browser_of(spec)
     profile = view / source.name
     try:
         profile.mkdir(parents=True, exist_ok=True)

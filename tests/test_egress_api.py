@@ -16,14 +16,13 @@ import re
 import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kb import llm
+from kb import config, llm
 from kb.feeds import egress, fetching, resolve
 from kb.web import settings_api
 
@@ -42,9 +41,9 @@ class EgressApiBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        orig = llm._SECRETS_PATH
-        llm._SECRETS_PATH = Path(self.tmp.name) / 'secrets.json'
-        self.addCleanup(lambda: setattr(llm, '_SECRETS_PATH', orig))
+        box = config.sandbox(data_dir=self.tmp.name)
+        box.start()
+        self.addCleanup(box.stop)
         resolve.forget()
         self.addCleanup(resolve.forget)
         env = patch.dict(os.environ, {name: '' for name in
@@ -62,7 +61,7 @@ class EgressApiBase(unittest.TestCase):
         return TestClient(self.client.app, raise_server_exceptions=False)
 
     def stored(self, **fields):
-        llm._SECRETS_PATH.write_text(json.dumps({egress.SECTION: fields}), encoding='utf-8')
+        llm._secrets_path().write_text(json.dumps({egress.SECTION: fields}), encoding='utf-8')
 
     def armed(self):
         """把 httpx 换成 MockTransport —— 探测那条路会真解析,这里不许出网。"""
@@ -137,7 +136,7 @@ class ReadWriteTests(EgressApiBase):
                 self.assertEqual(400, r.status_code)
                 self.assertIsInstance(r.json()['detail'], str)
                 self.assertEqual(field, r.json()['field'])
-                self.assertFalse(llm._SECRETS_PATH.exists(), '坏值写进盘了')
+                self.assertFalse(llm._secrets_path().exists(), '坏值写进盘了')
 
 
 class ProbeTests(EgressApiBase):
@@ -156,7 +155,7 @@ class ProbeTests(EgressApiBase):
         配置换了 —— 而他以为自己只是看了一眼。"""
         with self.armed():
             self.client.post('/api/egress/probe', json={'endpoint': DOH, 'host': 'example.org'})
-        self.assertFalse(llm._SECRETS_PATH.exists(), '测一下把配置写进盘了')
+        self.assertFalse(llm._secrets_path().exists(), '测一下把配置写进盘了')
         self.assertEqual('', egress.endpoint(), '测完端点留在了进程里')
 
     def test_a_probe_does_not_change_what_other_threads_resolve_with(self):

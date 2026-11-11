@@ -119,14 +119,14 @@ def _indexed(path: str) -> bool:
         return False
     from kb import config, store          # 延迟导入:别让 kb/feeds 在导入期拖进 sqlite_vec
     from kb.scanner import file_hash, read_md_text
-    if not config.DB_PATH.exists():
+    if not config.db_path().exists():
         return False
     try:
-        text = read_md_text(config.VAULT_ROOT / path)
+        text = read_md_text(config.vault_root() / path)
     except OSError:
         return False                       # vault 里还没有这一篇(导出没跑/文件没了)
     try:
-        conn = sqlite3.connect(store.db_uri(config.DB_PATH) + '?mode=ro', uri=True, timeout=10)
+        conn = sqlite3.connect(store.db_uri(config.db_path()) + '?mode=ro', uri=True, timeout=10)
     except sqlite3.Error:
         return False
     try:
@@ -149,7 +149,7 @@ def _stored(path: str) -> bool:
     from kb import config
 
     try:
-        return bool(path) and (config.VAULT_ROOT / path).is_file()
+        return bool(path) and (config.vault_root() / path).is_file()
     except OSError:
         return False
 

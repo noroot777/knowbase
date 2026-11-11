@@ -28,27 +28,26 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from kb import config, extract, scanner                        # noqa: E402
+from kb import config, extract                                 # noqa: E402
 from tests.promo_delivery_fixture import OLD_BODY, PATH, _Vault   # noqa: E402
 
 # 子进程:跑一次真实的 tag 变换,在 `os.replace` 那一瞬间给自己 -9。
 # 注入点挑 replace 是因为那正是旧写法最危险的那一点 —— `write_text` 走到这里
 # 时原文件已经被截断了,而原子替换走到这里时原文件一个字节都还没动。
+# 数据目录和 vault 由父进程经环境变量给。
 _KILL_AT_REPLACE = r'''
 import os, signal, sys
 sys.path.insert(0, {root!r})
-from pathlib import Path
 from unittest import mock
 from kb import extract
 
-with mock.patch.object(extract, "VAULT_ROOT", Path({tmp!r}) / "vault"):
-    def die(*a, **kw):
-        sys.stdout.write("about-to-replace\n")
-        sys.stdout.flush()
-        os.kill(os.getpid(), signal.SIGKILL)
+def die(*a, **kw):
+    sys.stdout.write("about-to-replace\n")
+    sys.stdout.flush()
+    os.kill(os.getpid(), signal.SIGKILL)
 
-    with mock.patch.object(os, "replace", die):
-        {call}
+with mock.patch.object(os, "replace", die):
+    {call}
 '''
 
 
@@ -57,9 +56,10 @@ class KilledMidWriteTest(_Vault):
 
     def _change_then_die(self, call: str):
         root = Path(__file__).resolve().parent.parent
-        code = _KILL_AT_REPLACE.format(root=str(root), tmp=str(self.root),
-                                       call=call)
-        return subprocess.run([sys.executable, "-c", code],
+        code = _KILL_AT_REPLACE.format(root=str(root), call=call)
+        env = {**os.environ, "KB_DATA_DIR": str(self.root),
+               "KB_VAULT_ROOT": str(self.vault)}
+        return subprocess.run([sys.executable, "-c", code], env=env,
                               capture_output=True, text=True, timeout=120)
 
     def _killed(self, call: str) -> bytes:
@@ -112,8 +112,7 @@ class KilledMidWriteTest(_Vault):
             any(p.name.endswith(".tmp") for p in self.md.parent.iterdir()),
             "夹具没留下残骸 —— 这条用例什么也没验到")
         src = config.Source(name="dr-gzh", root=self.vault / "source/dr-gzh")
-        with mock.patch.object(scanner, "VAULT_ROOT", self.vault):
-            found = sorted(p.name for p in src.root.rglob("*.md"))
+        found = sorted(p.name for p in src.root.rglob("*.md"))
         self.assertEqual(["ad.md"], found)
 
 

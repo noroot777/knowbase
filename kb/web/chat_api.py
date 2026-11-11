@@ -18,8 +18,8 @@ from pydantic import BaseModel
 from kb import llm, store
 from kb.askflow import filter_refs_to_cited as askflow_filter_refs
 from kb.askflow import run_ask, run_ask_stream
-from kb.config import VAULT_ROOT
-from kb.web.common import VAULT_NAME, now as _now
+from kb import config
+from kb.web.common import vault_name, now as _now
 
 router = APIRouter()
 
@@ -79,7 +79,7 @@ def api_save_note(body: NoteRequest):
     q, ans = body.question.strip(), body.answer.strip()
     if not ans:
         raise HTTPException(400, "答案不能为空")
-    notes_dir = VAULT_ROOT / "wiki" / "notes"
+    notes_dir = config.vault_root() / "wiki" / "notes"
     notes_dir.mkdir(parents=True, exist_ok=True)
 
     title = re.sub(r'[\\/:*?"<>|#^\[\]\n]+', " ", q or ans)[:40].strip() or "未命名笔记"
@@ -107,14 +107,14 @@ def api_save_note(body: NoteRequest):
         md += "\n## 引用\n\n" + "\n".join(ref_lines) + "\n"
     path.write_text(md, encoding="utf-8")
 
-    log = VAULT_ROOT / "log.md"
+    log = config.vault_root() / "log.md"
     if not log.exists():
         log.write_text("# 摄取日志(Log)\n", encoding="utf-8")
     with log.open("a", encoding="utf-8") as f:
         f.write(f"\n## [{_now()[:10]}] note | {path.stem}\n")
 
-    rel = str(path.relative_to(VAULT_ROOT))
-    obs = f"obsidian://open?vault={quote(VAULT_NAME)}&file={quote(rel.removesuffix('.md'))}"
+    rel = str(path.relative_to(config.vault_root()))
+    obs = f"obsidian://open?vault={quote(vault_name())}&file={quote(rel.removesuffix('.md'))}"
     return {"ok": True, "path": rel, "obsidian": obs}
 
 
@@ -149,7 +149,7 @@ def get_conversation(cid: int):
         ):
             refs = json.loads(m["refs_json"] or "[]")
             for r in refs:
-                r["vault"] = VAULT_NAME
+                r["vault"] = vault_name()
             msgs.append({"id": m["id"], "role": m["role"], "content": m["content"],
                          "refs": refs, "model": m["model"], "created_at": m["created_at"]})
         return {"id": c["id"], "title": c["title"], "messages": msgs}
@@ -242,7 +242,7 @@ def api_ask(body: AskRequest):
     finally:
         conn.close()
     for r in result["refs"]:
-        r["vault"] = VAULT_NAME
+        r["vault"] = vault_name()
     return {"conversation_id": cid, "answer": result["answer"],
             "refs": result["refs"], "plan": result["plan"]}
 
@@ -303,7 +303,7 @@ def api_ask_stream(body: AskRequest):
             cid, uid, aid = _save_qa(
                 conn, body.conversation_id, q, answer, refs, plan, model)
             for r in refs:
-                r["vault"] = VAULT_NAME
+                r["vault"] = vault_name()
             # **`done` 帧是「这一轮已经在库里了」唯一的凭证**,所以把那两条消息
             # 的 id 一起带回去:页面拿它给气泡打身份,片段收藏把它发回来由
             # `favorites_api._chat_message_id` 再核一次。正常 EOF 替代不了这一帧
