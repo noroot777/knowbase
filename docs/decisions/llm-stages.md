@@ -42,7 +42,7 @@
 
 - **每一处会调大模型的活都是一个「阶段」**,注册表在 `kb/llm_stages.py` 的
   `STAGES`:问答回答/意图规划/研究工具循环、收藏分诊、提取打标、条目化
-  gate/拆条目、wiki 摘要综述、skill 标签回填。面板在 kb-web 顶栏「模型」,
+  gate/拆条目、wiki 摘要综述。面板在 kb-web 顶栏「模型」,
   配置落 `data/secrets.json` 的 `stages` 段。**别再在各文件里写死模型字面量**
   (原来 `EXTRACT_MODEL`/`GATE_MODEL`/`TRANSCRIBE_MODEL`/`LLM_MODEL`/
   `JUDGE_MODEL` 五处各写一份),调用方一律 `stage_model("<key>")` 取。

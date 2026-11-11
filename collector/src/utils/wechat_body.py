@@ -8,7 +8,6 @@ import random
 import time
 from typing import Any
 from html import unescape as html_unescape
-from urllib.parse import quote, urlparse
 
 import requests
 from lxml import etree
@@ -41,17 +40,6 @@ _RICH_MEDIA_XPATHS = (
     '//div[@class="rich_media_content js_underline_content\n                       defaultNoSetting\n            "]',
     '//div[contains(@class, "rich_media_content")]',
 )
-
-_ALLOWED_IMAGE_HOSTS = frozenset(
-    {
-        "mmbiz.qpic.cn",
-        "mmbiz.qlogo.cn",
-        "wx.qlogo.cn",
-        "thirdwx.qlogo.cn",
-        "res.wx.qq.com",
-    }
-)
-
 
 _MP_ORIGIN = "https://mp.weixin.qq.com/"
 # 公众号文章页是公开的,匿名就能抓,不需要任何凭证或 Cookie。UA 要像浏览器:
@@ -231,53 +219,3 @@ def fetch_article_body(url: str, num: int = 0) -> tuple[Any, str | None]:
     """
     text, body_html, _nickname = fetch_article_body_full(url, num=num)
     return text, body_html
-
-
-def url2html(url: str, num: int = 0) -> str | None:
-    """仅抓取 HTML；错误时返回 None。"""
-    text, html = fetch_article_body(url, num=num)
-    if isinstance(text, str):
-        return None
-    return html
-
-
-def prepare_html_for_preview(html: str) -> str:
-    """展示用：图片走同源代理，避免防盗链。"""
-    if not html or not html.strip():
-        return ""
-
-    wrapper = etree.HTML(
-        f'<div id="wx-preview">{html}</div>',
-        parser=etree.HTMLParser(encoding="utf-8"),
-    )
-    if wrapper is None:
-        return html
-    root = wrapper.xpath('//div[@id="wx-preview"]')
-    if not root:
-        return html
-    node = root[0]
-
-    for img in node.xpath(".//img"):
-        src = (img.get("src") or img.get("data-src") or "").strip()
-        if not src.startswith("http"):
-            continue
-        host = urlparse(src).hostname or ""
-        if host in _ALLOWED_IMAGE_HOSTS:
-            img.set("src", f"/api/wechat-image?url={quote(src, safe='')}")
-        else:
-            img.set("src", src)
-        for attr in list(img.attrib):
-            if attr.startswith("data-"):
-                del img.attrib[attr]
-
-    return "".join(
-        etree.tostring(c, encoding="unicode", method="html") for c in node
-    )
-
-
-def is_allowed_wechat_image_url(url: str) -> bool:
-    try:
-        host = urlparse(url).hostname or ""
-    except Exception:
-        return False
-    return host in _ALLOWED_IMAGE_HOSTS

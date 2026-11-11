@@ -3,19 +3,13 @@
 
 from __future__ import annotations
 
-import json
-import re
 import sqlite3
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from src.db.body_text import normalize_body_text
-from src.db.connection import DATA_DIR, ensure_database_ready, get_connection
+from src.db.connection import ensure_database_ready, get_connection
 from src.db._repo_exclusion import ExclusionMixin, _excluded_clause
-from src.db._repo_notes import NotesMixin
-from src.db._repo_queries import QueryMixin
-from src.db._repo_reading import ReadingMixin
 from src.utils.helpers import time_now
 
 
@@ -59,12 +53,11 @@ class AccountNameTaken(Exception):
         self.name, self.held, self.wanted = name, held, wanted
 
 
-class ArticleRepository(QueryMixin, ReadingMixin, NotesMixin, ExclusionMixin):
+class ArticleRepository(ExclusionMixin):
     """文章 / 公众号仓储。
 
-    列表搜索、已读收藏、笔记三块按职责拆成了同目录下的 _repo_*.py——这个类
-    原来 1035 行,超过本仓库 700 行的上限。拆的是文件不是行为:mixin 里的方法
-    仍然通过 self 相互调用,对调用方来说跟以前一模一样。
+    「不再收录」那一块在同目录的 `_repo_exclusion.py`(mixin,方法照旧通过 self
+    相互调用)。
     """
 
     def __init__(self, conn: sqlite3.Connection | None = None) -> None:
@@ -298,48 +291,6 @@ class ArticleRepository(QueryMixin, ReadingMixin, NotesMixin, ExclusionMixin):
 
     # ── 文章写入 ─────────────────────────────────────────────────────────────
 
-    def _tags_for_row(self, article_id: str) -> list[str]:
-        rows = self.conn.execute(
-            "SELECT tag FROM article_llm_tags WHERE article_id=? ORDER BY tag",
-            (article_id,),
-        ).fetchall()
-        return [r["tag"] for r in rows]
-
-    def row_to_blog_dict(self, row: sqlite3.Row) -> dict[str, Any]:
-        tags = self._tags_for_row(row["id"])
-        d: dict[str, Any] = {
-            "id": row["id"],
-            "title": row["title"],
-            "digest": row["digest"],
-            "link": row["link"],
-            "cover": row["cover_url"],
-            "create_time": row["create_time"],
-            "is_deleted": bool(row["is_wx_deleted"]),
-            "item_show_type": row["item_show_type"],
-            "word_count": row["word_count"],
-        }
-        if row["llm_summary"]:
-            d["summary"] = row["llm_summary"]
-        if tags:
-            d["tags"] = tags
-        return d
-
-    def row_to_feed_item(self, row: sqlite3.Row) -> dict[str, Any]:
-        item = self.row_to_blog_dict(row)
-        item["account"] = row["account_name"]
-        keys = row.keys()
-        if "is_read" in keys:
-            item["is_read"] = bool(row["is_read"])
-        if "starred" in keys:
-            item["starred"] = bool(row["starred"])
-        if "source" in keys:
-            item["source"] = str(row["source"] or "crawl")
-        if "import_listed" in keys:
-            item["import_listed"] = bool(row["import_listed"])
-        if "has_note" in keys:
-            item["has_note"] = bool(row["has_note"])
-        return item
-
     def upsert_article_from_blog(
         self,
         account_name: str,
@@ -525,16 +476,6 @@ class ArticleRepository(QueryMixin, ReadingMixin, NotesMixin, ExclusionMixin):
                     (article_id, t),
                 )
 
-    def update_llm_fields(
-        self, article_id: str, summary: str, tags: list[str]
-    ) -> None:
-        self.conn.execute(
-            "UPDATE articles SET llm_summary=?, updated_at=? WHERE id=?",
-            (summary or None, time_now(), article_id),
-        )
-        if tags:
-            self.set_llm_tags(article_id, tags)
-
     def set_body_text(self, article_id: str, raw: Any, *, link: str = "") -> bool:
         """落一篇正文。**被永久排除的身份一律写不进来,返回 False。**
 
@@ -566,16 +507,6 @@ class ArticleRepository(QueryMixin, ReadingMixin, NotesMixin, ExclusionMixin):
         ).fetchone()
         return row["body_text"] if row else None
 
-    def get_body_html(self, article_id: str) -> str | None:
-        row = self.conn.execute(
-            "SELECT body_html FROM article_bodies WHERE article_id=?",
-            (article_id,),
-        ).fetchone()
-        if not row:
-            return None
-        html = row["body_html"]
-        return html if html else None
-
     def has_body_html(self, article_id: str) -> bool:
         row = self.conn.execute(
             """
@@ -605,25 +536,6 @@ class ArticleRepository(QueryMixin, ReadingMixin, NotesMixin, ExclusionMixin):
         )
         return bool(cur.rowcount)
 
-    def has_body(self, article_id: str) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM article_bodies WHERE article_id=? LIMIT 1",
-            (article_id,),
-        ).fetchone()
-        return row is not None
-
-    def get_blogs_for_account(self, account_name: str) -> list[dict[str, Any]]:
-        """供增量抓取去重用的现有文章列表。"""
-        rows = self.conn.execute(
-            """
-            SELECT * FROM articles
-            WHERE account_name=? AND is_user_deleted=0
-            ORDER BY create_time
-            """,
-            (account_name,),
-        ).fetchall()
-        return [self.row_to_blog_dict(r) for r in rows]
-
     def remove_article(self, article_id: str, account: str) -> bool:
         row = self.conn.execute(
             "SELECT id FROM articles WHERE id=? AND account_name=?",
@@ -648,39 +560,6 @@ class ArticleRepository(QueryMixin, ReadingMixin, NotesMixin, ExclusionMixin):
         )
 
     # ── 缓存清理 ─────────────────────────────────────────────────────────────
-
-    def ids_older_than(self, cutoff: str) -> set[str]:
-        rows = self.conn.execute(
-            """
-            SELECT ar.id
-            FROM articles ar
-            LEFT JOIN article_annotations ann ON ann.article_id = ar.id
-            WHERE ar.create_time < ?
-              AND ar.is_user_deleted=0
-              AND ar.import_listed=0
-              AND COALESCE(ann.starred, 0)=0
-              AND NOT EXISTS (
-                SELECT 1 FROM article_notes nt
-                WHERE nt.article_id=ar.id
-                  AND length(trim(COALESCE(nt.content, ''))) > 0
-              )
-            """,
-            (cutoff,),
-        ).fetchall()
-        return {r["id"] for r in rows}
-
-    def delete_articles_by_ids(self, ids: set[str]) -> int:
-        if not ids:
-            return 0
-        removed = 0
-        for aid in ids:
-            self.conn.execute("DELETE FROM article_bodies WHERE article_id=?", (aid,))
-            self.conn.execute(
-                "DELETE FROM article_llm_tags WHERE article_id=?", (aid,)
-            )
-            cur = self.conn.execute("DELETE FROM articles WHERE id=?", (aid,))
-            removed += cur.rowcount
-        return removed
 
     def commit(self) -> None:
         self.conn.commit()

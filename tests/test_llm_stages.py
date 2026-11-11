@@ -73,8 +73,7 @@ class StageTests(_Sandbox):
     def test_builtin_defaults_match_old_literals(self):
         was = {"extract": ("openai", "gpt-5.5"), "gate": ("openai", "gpt-5.5"),
                "transcribe": ("openai", "gpt-5.6-luna"),
-               "wiki": ("openai", "gpt-5.6-luna"),
-               "skill_tag": ("openai", "gpt-5.6-luna")}
+               "wiki": ("openai", "gpt-5.6-luna")}
         for key, (prov, mid) in was.items():
             with self.subTest(stage=key):
                 m = llm_stages.stage_model(key)
@@ -311,7 +310,7 @@ class ConcurrentWriteTests(_Sandbox):
         self.assertEqual(errs, [])
 
     def test_concurrent_set_stage_all_survive(self):
-        keys = ["extract", "gate", "transcribe", "wiki", "skill_tag"]
+        keys = ["extract", "gate", "transcribe", "wiki", "taxonomy"]
         with self._slow_read():
             self._run([lambda k=k: llm_stages.set_stage(k, "openai", "gpt-5.5")
                        for k in keys])

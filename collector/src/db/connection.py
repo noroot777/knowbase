@@ -97,10 +97,6 @@ def init_database(conn: sqlite3.Connection | None = None) -> None:
     ensure_database_ready()
 
 
-def database_exists() -> bool:
-    return db_path().is_file()
-
-
 T = TypeVar("T")
 
 
