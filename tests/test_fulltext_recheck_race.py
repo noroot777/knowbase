@@ -124,18 +124,19 @@ class RecheckRaceTests(RecheckCase):
         self.assertEqual(0, code)
 
     def test_the_rescued_item_does_not_fall_back_to_the_shell_later(self):
-        """审查那张表的第三行:被覆盖之后再失败三轮就永久停在壳上。
+        """审查那张表的第三行:被覆盖之后原文再读不出正文,它就永久停在壳上。
 
         正文保住了,这一条压根不在补抓队列里 —— 后面原文怎么坏都影响不到它。
         """
         key = self._waiting_for_recheck()
         self._run_with_sync_in_the_gap('run', '--yes')
-        self._three_failed_rounds()                 # 原文此后一直回版权声明页
+        self._three_rounds()                        # 原文此后一直回版权声明页
         row = self.row(key)
         self.assertIn(ARTICLE_MARK, row['body'])
         self.assertEqual('content', row['content_kind'])
         self.assertIn('正文译文', self._vault())
-        self.assertEqual(0, row['fulltext_tries'])  # 一次重试都没被耗掉
+        self.assertEqual(0, row['fulltext_tries'])  # 额度一点都没被记上
+        self.assertEqual(0, self.knocks)            # 三轮里一次都没去敲原文
 
     def test_a_mixed_batch_cuts_only_the_one_that_moved_on(self):
         """同一批里一条被同步修好、一条还是样板文字:各归各位。
@@ -319,20 +320,24 @@ class StaleTranslationTests(RecheckCase):
         self.assertEqual(0, summary['done'])
 
     def test_the_vault_never_gets_the_stale_translation(self):
-        """审查那张表的第三行:后续三轮补抓失败之后,导出的 md 里还留着它。
+        """审查那张表的第三行:后续补抓读不出正文之后,导出的 md 里还留着它。
 
-        正文换过之后这一条先回补抓队列,三轮试满才离开 —— 那时按**新**正文译
-        一次。整条链上任何一处都不该再出现那段版权译文。
+        正文换过之后这一条先回补抓队列,原文读出来还是版权声明页、当轮就离开
+        —— 那时按**新**正文译一次。整条链上任何一处都不该再出现那段版权译文。
         """
         key = self._waiting_for_translation()
         self._translate_with_recheck_in_the_gap()
-        _, asked, md = self._three_failed_rounds()
+        _, asked, md = self._three_rounds()
         row = self.row(key)
         self.assertNotIn(STALE_ZH, md)
         self.assertNotIn(STALE_ZH, row['body_zh'])
         self.assertNotIn('Rights Reserved', md)
         self.assertNotIn('Rights Reserved', asked)      # 也没再买一次那段文字
-        self.assertEqual(3, row['fulltext_tries'])      # 降级出口照旧走到了
+        # 降级出口照旧走到了:只敲了对方一次就出了队、这一版(壳)进了知识库
+        self.assertEqual(1, self.knocks)
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
+        self.assertEqual(0, fulltext.pending('rss'))
+        self.assertEqual(row['content_hash'], row['exported_hash'])
 
     def test_a_stale_failure_is_not_charged_to_the_new_content(self):
         """失败那一侧同理:旧正文的毛病不该记在换过来的新内容头上。

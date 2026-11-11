@@ -80,7 +80,8 @@ ATTENTION, QUEUED, RUNNING, RESOLVED, ARCHIVED = (
 LANES: tuple[Lane, ...] = (
     Lane('body_held', ATTENTION, BODY, '待人工确认', '已挂起，不会自动重试', 1,
          ('requeue', 'capture', 'body', 'relink', 'run', 'snooze', 'exclude')),
-    Lane('body_exhausted', ATTENTION, BODY, '重试已停止', '重试预算已用完', 1,
+    Lane('body_exhausted', ATTENTION, BODY, '重试已停止',
+         '读不到原文，按订阅自带的内容继续走后面的流程', 1,
          ('run', 'requeue', 'capture', 'body', 'relink', 'snooze', 'exclude')),
     # **不许一概说「已按原文入库」**:这一档只说明翻译额度用完了,而「入没入库」
     # 是导出那一头的事实(`exported_hash`)—— 还没导出过的那几条照旧在这一档里,

@@ -67,6 +67,40 @@ class SettingsConflict(RuntimeError):
     pass
 
 
+class CallFailed(RuntimeError):
+    """一次模型调用没有拿到可用的回复。文案照旧是「GPT/Claude 调用失败: …」。"""
+
+
+class Unavailable(CallFailed):
+    """毛病在服务那一侧:限流、5xx、连不上、超时、回包里没有内容。
+
+    和这一次发过去的内容无关,换个时候原样再发多半就成 —— 调用方据此决定这次
+    失败算不算在这条内容头上(见 `kb.feeds.translate` 的记账)。
+    """
+
+
+#: 状态码里说「稍后再试」的那几个;5xx 另算。
+_RETRY_LATER = frozenset({408, 409, 425, 429})
+
+
+def _service_side(error: Exception) -> bool:
+    if isinstance(error, Unavailable):
+        return True
+    status = getattr(error, "status_code", None)
+    if isinstance(status, int):
+        return status in _RETRY_LATER or status >= 500
+    # 两家 SDK 的连接类异常同名(超时是它的子类),按名字认就不用把两家都 import 进来
+    if any(c.__name__ == "APIConnectionError" for c in type(error).__mro__):
+        return True
+    import httpx
+    return isinstance(error, (httpx.TransportError, TimeoutError, ConnectionError))
+
+
+def _failure(label: str, error: Exception) -> CallFailed:
+    kind = Unavailable if _service_side(error) else CallFailed
+    return kind(f"{label} 调用失败: {error}")
+
+
 @contextlib.contextmanager
 def settings_snapshot(data: dict | None = None):
     snapshot = _file_secrets() if data is None else data
@@ -485,11 +519,15 @@ def list_remote_models(provider: str) -> list[str]:
     return sorted(ids)
 
 
-def chat(prompt: str, model, max_tokens: int = 8192, timeout: int = 180) -> str:
+def chat(prompt: str, model, max_tokens: int = 8192, timeout: int = 180,
+         whole: bool = False) -> str:
     """单轮补全。prompt 已是完整提示词(资料都拼进去了),返回纯文本答案。
 
     model 可以是下拉传来的 id 字符串,也可以是 llm_stages.stage_model() 给的
-    Model(供应商已定死)。失败统一抛 RuntimeError(上层转 502),含 provider 便于定位。
+    Model(供应商已定死)。失败统一抛 `CallFailed`(RuntimeError 的子类,上层转
+    502),含 provider 便于定位;毛病在服务那一侧时是它的子类 `Unavailable`。
+
+    `whole=True`:回复撞上长度上限被截断时按失败抛,不把半截当成品交回去。
     """
     m = resolve(model)
     if not has_key(m.provider):
@@ -498,11 +536,12 @@ def chat(prompt: str, model, max_tokens: int = 8192, timeout: int = 180) -> str:
             f"或设置环境变量 {_ENV_KEY[m.provider]}"
         )
     if m.provider == "anthropic":
-        return _chat_anthropic(m.model_id, prompt, max_tokens, timeout)
-    return _chat_openai(m.model_id, prompt, max_tokens, timeout)
+        return _chat_anthropic(m.model_id, prompt, max_tokens, timeout, whole)
+    return _chat_openai(m.model_id, prompt, max_tokens, timeout, whole)
 
 
-def _chat_anthropic(model_id: str, prompt: str, max_tokens: int, timeout: int) -> str:
+def _chat_anthropic(model_id: str, prompt: str, max_tokens: int, timeout: int,
+                    whole: bool = False) -> str:
     # 走流式接收:部分中转站(如 sealos 版 Claude 网关)对非流式请求也只回
     # text/event-stream,SDK 拿非流式 cast 会把 SSE 原文当 str 返回,后续 resp.content
     # 直接 AttributeError。流式对 SSE 网关和官方端点都兼容,顺带规避非流式长请求上限。
@@ -515,21 +554,24 @@ def _chat_anthropic(model_id: str, prompt: str, max_tokens: int, timeout: int) -
         ) as stream:
             for chunk in stream.text_stream:
                 parts.append(chunk)
+            if whole and stream.get_final_message().stop_reason == "max_tokens":
+                raise CallFailed("回复在长度上限处被截断")
         return "".join(parts).strip()
     except Exception as e:  # SDK 各类异常统一上抛
-        raise RuntimeError(f"Claude 调用失败: {e}")
+        raise _failure("Claude", e) from e
 
 
-def _chat_openai(model_id: str, prompt: str, max_tokens: int, timeout: int) -> str:
+def _chat_openai(model_id: str, prompt: str, max_tokens: int, timeout: int,
+                 whole: bool = False) -> str:
     from kb.llm_openai import complete
 
     try:
         return complete(
             _openai().with_options(timeout=timeout), model_id, prompt,
-            max_tokens, openai_conversion_enabled(),
+            max_tokens, openai_conversion_enabled(), whole,
         )
     except Exception as e:
-        raise RuntimeError(f"GPT 调用失败: {e}") from e
+        raise _failure("GPT", e) from e
 
 
 def chat_stream(prompt: str, model, max_tokens: int = 8192,
@@ -564,7 +606,7 @@ def _stream_anthropic(model_id: str, prompt: str, max_tokens: int,
     except GeneratorExit:  # 客户端断开:让上下文管理器关闭流,不当错误
         raise
     except Exception as e:  # SDK 各类异常统一上抛
-        raise RuntimeError(f"Claude 调用失败: {e}")
+        raise _failure("Claude", e) from e
 
 
 def anthropic_tool_turn(model_id: str, system: str, messages: list[dict],
@@ -583,7 +625,7 @@ def anthropic_tool_turn(model_id: str, system: str, messages: list[dict],
         ) as stream:
             return stream.get_final_message()
     except Exception as e:
-        raise RuntimeError(f"Claude 调用失败: {e}")
+        raise _failure("Claude", e) from e
 
 
 def anthropic_model_for_tools(prefer: str | None = None) -> str | None:
@@ -612,4 +654,4 @@ def _stream_openai(model_id: str, prompt: str, max_tokens: int,
     except GeneratorExit:
         raise
     except Exception as e:
-        raise RuntimeError(f"GPT 调用失败: {e}") from e
+        raise _failure("GPT", e) from e

@@ -25,14 +25,33 @@ def _check_response(response) -> None:
         raise RuntimeError(getattr(error, "message", None) or "Responses 请求失败")
 
 
+def _reply_error(response) -> str:
+    error = getattr(response, "error", None)
+    if isinstance(error, dict):
+        return str(error.get("message") or "")
+    return str(getattr(error, "message", None) or "")
+
+
 def complete(client, model_id: str, prompt: str, max_tokens: int,
-             conversion_enabled: bool) -> str:
+             conversion_enabled: bool, whole: bool = False) -> str:
+    """`whole`:回复撞上长度上限时按失败抛(见 `llm.chat`)。"""
+    from kb.llm import CallFailed, Unavailable
+
     response = _create(client, model_id, prompt, max_tokens, conversion_enabled)
     if conversion_enabled:
-        text = response.choices[0].message.content
+        # 中转站出毛病时会回一个 200、里面却没有 choices(多半带一个 error 字段)。
+        # 那是它那一侧的事,不是这份 prompt 的事。
+        choices = getattr(response, "choices", None)
+        if not choices:
+            raise Unavailable(_reply_error(response) or "回包里没有内容")
+        cut = choices[0].finish_reason == "length"
+        text = choices[0].message.content
     else:
         _check_response(response)
+        cut = getattr(response, "status", None) == "incomplete"
         text = response.output_text
+    if whole and cut:
+        raise CallFailed("回复在长度上限处被截断")
     return (text or "").strip()
 
 

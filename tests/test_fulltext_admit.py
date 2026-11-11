@@ -42,6 +42,7 @@ from kb import llm
 from kb.collectors.feeds import FeedCollector
 from kb.feeds import fulltext, grab, grab_page, readable, registry as reg, translate
 from kb.feeds.fetching import Response
+from kb.intake_diag import lanes
 from tests.grab_fixtures import PAGE as PAGE_URL, GrabCase, html_resp, page_html
 from tests.test_feed_fulltext import PAGE, SHELL, FullTextCase
 from tests.test_fulltext_failures import RecheckCase
@@ -189,12 +190,13 @@ class AdmitCase(FullTextCase):
         return {'key': key, 'summary': summary, 'row': self.row(key), 'req': req}
 
     def refused(self, html, url='https://e.org/post', says=''):
-        """这一页被准入拦住了,而且**库里那一条一个字节都没动**。
+        """这一页被准入拦住了(确定关卡),而且**库里那一条一个字节都没动**。
 
         五件后果一起钉(缺一件就留下一个「认出来了却照样写坏」的实现空间):
-        壳还在、`content_kind` 还是 `summary`、`fulltext_at` 没写、重试额度扣了
-        一次、这一条还排在补抓队列里。再加一件:它没进翻译队列 —— 译一遍关卡页
-        是真花钱的。
+        壳还在、`content_kind` 还是 `summary`、`fulltext_at` 没写、**额度一次记满、
+        这一条当轮离开补抓队列** —— 同一道关卡再敲一次还是关卡。再加一件:它当轮
+        就排进了翻译队列,而排进去的是那份壳(译一遍关卡页是真花钱的,所以壳还在
+        那一条排在前面)。它不进这一轮的失败明细(`errors`),原因留在行上。
         """
         got = self._round(html, url)
         row, summary = got['row'], got['summary']
@@ -202,9 +204,11 @@ class AdmitCase(FullTextCase):
         self.assertEqual(SHELL, row['body'])
         self.assertEqual('summary', row['content_kind'])
         self.assertEqual('', row['fulltext_at'])
-        self.assertEqual(1, row['fulltext_tries'])
-        self.assertEqual(1, fulltext.pending('rss'))
-        self.assertEqual(0, translate.pending('rss'))
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
+        self.assertEqual(0, fulltext.pending('rss'))
+        self.assertEqual(1, translate.pending('rss'))
+        self.assertEqual((1, [got['key']], []), (summary['settled'], summary['failed_keys'],
+                                                 summary['errors']))
         if says:
             self.assertIn(says, row['fulltext_error'])
         return got
@@ -260,7 +264,7 @@ class AdmitTests(AdmitCase):
         # 先钉住这张页面确实「提取得出一大段」:否则它会落到「没识别出正文」那一
         # 档,这条用例就测不到洞(基线正是靠这一段文字报的 `done=1`)。
         self.assertGreater(len(readable.extract(COMPONENT_ONLY)), readable.MIN_CHARS)
-        self.assertEqual(1, len(got['summary']['errors']))
+        self.assertEqual('', got['row']['fulltext_hold'])    # 查清了,不是「等人看一眼」
 
     def test_a_page_that_only_says_verify_is_refused(self):
         self.refused(SAY_VERIFY, says='验证')
@@ -313,24 +317,25 @@ class AdmitTests(AdmitCase):
                      says='验证')
 
     def test_the_panel_says_which_class_it_was(self):
-        """面板明细要说得出是哪一类 —— 只写一句「原文抓取失败」的话,用户点进去
+        """面板上要说得出是哪一类 —— 只写一句「原文抓取失败」的话,用户点进去
         看到的是一条没有信息的记录,而这几类的下一步完全不同。
 
-        `failure()` 那一份带着标题、原因、链接和「不再抓取」的句柄
-        (`drop`),后者是面板上那颗按钮的入参。
+        确定关卡当轮收场,不进这一轮同步的失败明细;说得出是哪一类的地方是
+        「问题与待办」那一档(`body_exhausted`)和行上那句原因。
         """
         got = self.refused(SAY_VERIFY)
-        detail = got['summary']['errors'][0]
-        self.assertEqual('Yes, and', detail['title'])
-        self.assertIn('验证', detail['reason'])
-        self.assertEqual('https://e.org/post', detail['url'])
-        self.assertEqual('rss', detail['drop']['channel'])
-        self.assertEqual([got['key']], got['summary']['failed_keys'])
+        key = got['key']
+        self.assertEqual({'body_exhausted': [key]}, lanes.split([key], 'rss'))
+        listed = lanes.rows('body_exhausted', 'rss')['items']
+        self.assertEqual([key], [item['key'] for item in listed])
+        self.assertEqual('Yes, and', listed[0]['title'])
+        self.assertIn('验证', listed[0]['fulltext_error'])
+        self.assertEqual('https://e.org/post', listed[0]['url'])
 
-    def test_the_queue_still_has_an_exit_after_max_tries(self):
-        """**拒绝要留在原重试语义里**,两侧都钉:计次(不计次它就永远排在队首、
-        每一轮都重抓同一张关卡页),而试满 `MAX_TRIES` 就离开队列按壳入库 ——
-        一道验证页后面的链接不该让这条订阅的内容永远进不了知识库。
+    def test_a_gate_is_knocked_on_once_and_then_left_alone(self):
+        """**对方自己说它拦了这一次,再敲多少次都一样**:第一轮就离开队列按壳
+        入库,此后几轮一次请求都不发 —— 一道验证页后面的链接不该让这条订阅的
+        内容进不了知识库,也不该每一轮都去重抓同一张关卡页。
         """
         key = self.put()
         with patch.object(fulltext, 'request',
@@ -338,22 +343,21 @@ class AdmitTests(AdmitCase):
             for _ in range(fulltext.MAX_TRIES + 1):
                 fulltext.fetch_pending('rss')
         row = self.row(key)
+        self.assertEqual(1, req.call_count)                    # 出队之后不再敲对方
         self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
-        self.assertEqual(fulltext.MAX_TRIES, req.call_count)   # 出队之后不再敲对方
         self.assertEqual(0, fulltext.pending('rss'))
         self.assertEqual(SHELL, row['body'])
         self.assertEqual('', row['fulltext_at'])
 
     def test_the_gate_text_never_reaches_the_vault_or_the_model(self):
-        """**最终后果**:整轮 materialize 走完,那段验证提示既不在 md 里、也没被
-        拿去买一次翻译 —— 库里躺的是 feed 原本那份壳(正确的降级)。
+        """**最终后果**:一轮 materialize 走完,那段验证提示既不在 md 里、也没被
+        拿去买一次翻译 —— 当轮落进 vault 的是 feed 原本那份壳(正确的降级)。
         """
         key = self.put()
         chat = Mock(return_value='###TITLE###\n是的，而且\n###BODY###\n链接内容的译文。')
         with patch.object(fulltext, 'request', Mock(return_value=resp(COMPONENT_ONLY))), \
                 patch.object(llm, 'chat', chat):
-            for _ in range(fulltext.MAX_TRIES):
-                FeedCollector('rss').materialize()
+            FeedCollector('rss').materialize()
         md = (self.root / 'vault' / 'source' / 'rss' / (key + '.md')).read_text()
         asked = ' '.join(str(c) for c in chat.call_args_list)
         self.assertNotIn('Verify you are human', md)
@@ -419,7 +423,7 @@ class RecheckTests(RecheckCase):
     """存量复查:**写库准入那八道一道都不借** —— 这个脚本只认 `boilerplate_reason`。
 
     **误拒的代价按路分三档**:手动收录那边用户当场看得见、能点「重新抓一次」;补抓那边
-    没人在看、三次额度用完就永久退回摘要;**这条路上是把已经在库里的正文换成壳、译文
+    没人在看、当轮就按摘要收场;**这条路上是把已经在库里的正文换成壳、译文
     作废、重导出一轮,不可逆**。同一个启发式担不起这三种后果。
     两次借过来都当场借出了事故(两轮审查各一次,都在下面钉着):⑥ 判坏了正常的
     Markdown 原文(它本来就允许重复),④ 判坏了正常的英文设置教程

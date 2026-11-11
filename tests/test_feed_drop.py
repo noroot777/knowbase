@@ -48,21 +48,34 @@ class FeedDropTests(FullTextCase):
             self.assertIsNone(conn.execute(
                 'SELECT 1 FROM subscription_items WHERE item_key=?', (key,)).fetchone())
 
-    def test_fulltext_error_and_empty_body_keep_the_original_link_and_identity(self):
-        for index, result in enumerate((FeedError('订阅连接超时'), ('', '页面上没有识别出正文'))):
-            with self.subTest(result=result):
-                key = self.put(url=f'https://e.org/post-{index}')
-                expected = self.ref(key)
-                options = {'side_effect': result} if isinstance(result, Exception) else {'return_value': result}
-                with patch.object(fulltext, 'fetch_one', **options):
-                    summary = fulltext.fetch_pending('rss', limit=1)
-                report = summary['errors'][0]
-                self.assertEqual(expected['link'], report['url'])
-                self.assertEqual(expected, report['drop'])
-                with patch.object(sync, '_stage') as stage:
-                    sync.export('rss', fetched=summary)
-                self.assertIn(report, stage.call_args.kwargs['failures'])
-                self.collector.drop_item(expected)
+    def test_a_fulltext_error_keeps_the_original_link_and_identity(self):
+        key = self.put()
+        expected = self.ref(key)
+        with patch.object(fulltext, 'fetch_one', side_effect=FeedError('订阅连接超时')):
+            summary = fulltext.fetch_pending('rss', limit=1)
+        report = summary['errors'][0]
+        self.assertEqual(expected['link'], report['url'])
+        self.assertEqual(expected, report['drop'])
+        with patch.object(sync, '_stage') as stage:
+            sync.export('rss', fetched=summary)
+        self.assertIn(report, stage.call_args.kwargs['failures'])
+        self.collector.drop_item(expected)
+
+    def test_an_unreadable_page_is_ingested_instead_of_reported_and_can_still_be_dropped(self):
+        """读不出正文那一支当轮按壳入库:失败明细里没有它,要丢掉它走的是它自己的身份。"""
+        key = self.put()
+        expected = self.ref(key)
+        with patch.object(fulltext, 'fetch_one', return_value=('', '页面上没有识别出正文')):
+            summary = fulltext.fetch_pending('rss', limit=1)
+        self.assertEqual(([], [key], 1), (summary['errors'], summary['failed_keys'],
+                                          summary['settled']))
+        with patch.object(sync, '_stage') as stage:
+            sync.export('rss', fetched=summary)
+        self.assertEqual('ok', stage.call_args.args[1])
+        self.assertEqual([], stage.call_args.kwargs['failures'])
+        self.assertTrue((self.root / 'vault' / 'source' / 'rss' / (key + '.md')).is_file())
+        self.collector.drop_item(expected)
+        self.assert_excluded(key)
 
     def test_translation_failures_also_keep_the_item_identity(self):
         key = self.put(source=self.plain, body='An article in English about coding agents.')

@@ -163,10 +163,14 @@ class BoilerplateJudgementTests(unittest.TestCase):
 
 
 class BoilerplateOutcomeTests(FullTextCase):
-    """后果先断言:这两类输入不许覆盖旧正文、不许写成功时间、不许进翻译。"""
+    """后果先断言:这两类输入不许覆盖旧正文、不许写成功时间、那段样板文字不许进翻译。
 
-    def _round(self, html):
-        key = self.put()
+    页面抓到了、读出来的是样板区 —— 同一页再抓一次还是同一页,所以这一条**当轮
+    离开补抓队列**,按 feed 原本那份壳走完翻译和导出。
+    """
+
+    def _round(self, html, url='https://e.org/post'):
+        key = self.put(url=url)
         with patch.object(fulltext, 'request', Mock(return_value=page(html))), \
                 patch.dict(pipeline_state._state, stop_requested=False):
             summary = fulltext.fetch_pending('rss')
@@ -180,10 +184,12 @@ class BoilerplateOutcomeTests(FullTextCase):
         self.assertEqual('', row['translated_at'])
         self.assertEqual(0, summary['done'])
         self.assertEqual(1, summary['empty'])
-        self.assertIn('版权', summary['errors'][0]['reason'])
-        # 还在队列里,下一轮会再试 —— 而不是永久退出。
-        self.assertEqual(1, fulltext.pending('rss'))
-        self.assertEqual(1, row['fulltext_tries'])
+        self.assertIn('版权', row['fulltext_error'])       # 原因照旧记在这一条上
+        # 当轮收场:离开队列、额度一次记满;不进这一轮的失败明细。
+        self.assertEqual(0, fulltext.pending('rss'))
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
+        self.assertEqual((1, [key], []), (summary['settled'], summary['failed_keys'],
+                                          summary['errors']))
 
     def test_the_bio_page_leaves_the_shell_untouched(self):
         key, summary, row = self._round(BYLINE_PAGE)
@@ -191,13 +197,22 @@ class BoilerplateOutcomeTests(FullTextCase):
         self.assertEqual('', row['fulltext_at'])
         self.assertEqual(0, summary['done'])
         self.assertEqual(1, summary['empty'])
-        self.assertEqual(1, fulltext.pending('rss'))
+        # 这一页是 class 那道判据挡下的(容器整块被剔掉),没有具体原因可给。
+        self.assertIn('没有识别出正文', row['fulltext_error'])
+        self.assertEqual((0, fulltext.MAX_TRIES), (fulltext.pending('rss'), row['fulltext_tries']))
 
-    def test_neither_reaches_the_translator(self):
-        for html, label in ((LEGAL_PAGE, '版权'), (BYLINE_PAGE, '作者简介')):
-            with self.subTest(label=label):
-                self._round(html)
-                self.assertEqual(0, translate.pending('rss'))
+    def test_the_translator_gets_the_shell_not_the_boilerplate(self):
+        """当轮收场之后这两条进了翻译队列 —— 交给模型的是壳,不是页面上那段样板。"""
+        for n, html in enumerate((LEGAL_PAGE, BYLINE_PAGE)):
+            self._round(html, url=f'https://e.org/boilerplate-{n}')
+        self.assertEqual(2, translate.pending('rss'))
+        chat = Mock(return_value='###TITLE###\n是的，而且\n###BODY###\n壳的译文')
+        with patch.object(llm, 'chat', chat):
+            self.assertEqual(2, translate.translate_pending('rss')['done'])
+        asked = ' '.join(str(c) for c in chat.call_args_list)
+        self.assertIn('HN Points', asked)
+        for mark in ('Rights Reserved', 'Anna Mason', 'About the authors'):
+            self.assertNotIn(mark, asked)
 
     def test_a_real_article_still_succeeds(self):
         """反过来钉一边:正常页面照旧补抓成功并进翻译队列。"""
@@ -255,21 +270,26 @@ class RecheckCase(FullTextCase):
         conn.close()
         return path
 
-    def _three_failed_rounds(self):
-        """复查之后连跑三轮 materialize,原文每一轮都被正确识别为非正文。
+    def _three_rounds(self):
+        """复查之后连跑三轮 materialize,原文每一轮都只回那张版权声明页。
+
+        第一轮读出来是样板区,当轮收场;后两轮跑的是「此后它不再被碰」。
+        `self.knocks` 是三轮里一共敲了对方几次。
 
         返回 `(末态阶段, 翻译器真正收到的 prompt, vault 里的 md)`。
         **翻译器的入参必须捕获下来**:桩的返回值证明不了它看到了什么,而
         「那段样板文字还会不会被买一次翻译」正是这条用例要回答的事。
         """
         chat = Mock(return_value='###TITLE###\n标题译文\n###BODY###\n正文译文')
+        req = Mock(return_value=page(LEGAL_PAGE))
         stages = []
         for _ in range(3):
-            with patch.object(fulltext, 'request', Mock(return_value=page(LEGAL_PAGE))), \
+            with patch.object(fulltext, 'request', req), \
                     patch.object(sync, '_stage', lambda *a, **k: stages.append((a, k))), \
                     patch.object(llm, 'chat', chat), \
                     patch.dict(pipeline_state._state, stop_requested=False):
                 FeedCollector('rss').materialize()
+        self.knocks = req.call_count
         asked = ' '.join(str(c) for c in chat.call_args_list)
         md = '\n'.join(f.read_text() for f in (self.root / 'vault').rglob('*.md'))
         return stages[-1][0][1], asked, md
@@ -314,9 +334,9 @@ class StaleRecheckTests(RecheckCase):
         self.assertNotEqual('', self.row(key)['fulltext_at'])
         self.assertEqual(0, fulltext.pending('rss'))
 
-    def test_three_failed_rounds_do_not_feed_the_bad_body_back_in(self):
-        """**报告那条拦验收证据的反面。** 隔离之后连抓三轮都失败,末态必须是
-        「按壳入库」—— 和一条压根没开过补抓的条目待遇完全一样。
+    def test_an_unreadable_origin_does_not_feed_the_bad_body_back_in(self):
+        """**报告那条拦验收证据的反面。** 隔离之后原文照旧只回那张版权声明页,
+        末态必须是「按壳入库」—— 和一条压根没开过补抓的条目待遇完全一样。
 
         修前(审查三轮实测):第三轮阶段转 ok、报「已保存 1 条到知识库」,而
         `body` 仍是 455 字版权声明、`content_kind='content'`、`body_zh` 重新
@@ -324,7 +344,7 @@ class StaleRecheckTests(RecheckCase):
         """
         key = self._already_wrong(LEGAL_TEXT)
         self.assertEqual(0, self._recheck('run', '--yes'))
-        status, asked, md = self._three_failed_rounds()
+        status, asked, md = self._three_rounds()
         row = self.row(key)
         # ① 那段文字退出了正文消费链:库里、翻译器入参、vault 三处都没有它
         self.assertEqual('', readable.boilerplate_reason(row['body']))
@@ -332,10 +352,12 @@ class StaleRecheckTests(RecheckCase):
         self.assertNotIn('Rights Reserved', asked)
         self.assertNotIn('Rights Reserved', md)
         self.assertEqual('summary', row['content_kind'])    # 降级写明了
-        # ② 三轮之后正常出队:这是设计好的降级出口,不是故障
-        self.assertEqual(3, row['fulltext_tries'])
+        # ② 读不出正文那一轮就出队,此后不再敲对方:这是设计好的降级出口,不是故障
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
+        self.assertEqual(1, self.knocks)
         self.assertEqual(0, fulltext.pending('rss'))
         self.assertEqual('ok', status)
+        self.assertEqual(row['content_hash'], row['exported_hash'])   # 壳这一版真的进了知识库
 
     def test_the_quarantined_body_is_clean_not_just_unselectable(self):
         """分得清「已经干净」和「只是选不中」:判据不看任何成功标记,所以
@@ -443,8 +465,10 @@ class StaleRecheckTests(RecheckCase):
 class FetchFailureStageTests(FullTextCase):
     """补抓失败要进导出的最终状态。报告证据:阶段 ok、failures 空,而文章没入库。
 
-    四类分开说(报告点名「不要把积压、当前故障和正常降级合成一个状态」):
-    本轮失败 / 本轮还没轮到 / 此前失败等着重试 / 试满次数正常降级。
+    五类分开说(报告点名「不要把积压、当前故障和正常降级合成一个状态」):
+    本轮失败 / 本轮还没轮到 / 此前失败等着重试 / 试满次数正常降级 /
+    **再抓也一样、当轮按壳入库**(读不出正文、对方明确不给)—— 最后一类文章
+    已经进了知识库,不判红,只在那句汇报里说一声。
     """
 
     def _materialize(self, side_effect=None, result=None):
@@ -480,13 +504,45 @@ class FetchFailureStageTests(FullTextCase):
         self.assertEqual('error', status)
         self.assertIn('读取超时', failures[0]['reason'])
 
-    def test_an_unreadable_page_turns_the_stage_red_too(self):
-        """「页面抓到了、认不出正文」同样是本轮试过并失败,口径一致。"""
-        self.put()
-        status, note, failures = self._materialize(result=page(LEGAL_PAGE))
+    def _ingested_as_the_shell(self, key, status, note, failures):
+        """当轮收场那一类的共同后果:不红、明细空、汇报里说了一声,壳已经在 vault 里。"""
+        self.assertEqual(('ok', []), (status, failures))
+        self.assertIn('1 条读不到原文', note)
+        self.assertNotIn('原文抓取失败', note)
+        self.assertNotIn('暂未入库', note)
+        row = self.row(key)
+        self.assertEqual(row['content_hash'], row['exported_hash'])
+        self.assertEqual((SHELL, ''), (row['body'], row['fulltext_at']))
+        md = (self.root / 'vault' / 'source' / 'rss' / (key + '.md')).read_text()
+        self.assertIn('订阅源提供的摘要', md)
+        self.assertEqual(0, fulltext.pending('rss'))
+        return row, md
+
+    def test_an_unreadable_page_is_ingested_as_the_shell_and_is_not_red(self):
+        """「页面抓到了、认不出正文」再抓一次还是同一页:当轮按壳入库,不判红。"""
+        key = self.put()
+        row, md = self._ingested_as_the_shell(key, *self._materialize(result=page(LEGAL_PAGE)))
+        self.assertIn('版权', row['fulltext_error'])       # 原因留在这一条上
+        self.assertNotIn('Rights Reserved', md)
+
+    def test_a_refusal_by_status_is_ingested_as_the_shell_and_is_not_red(self):
+        """对方明确答了 403(带状态码,真传输层就是这么抛的):同上。"""
+        key = self.put()
+        refused = FeedError('订阅服务返回 HTTP 403；请检查来源或填写专用订阅链接', status=403)
+        row, _ = self._ingested_as_the_shell(key, *self._materialize(side_effect=refused))
+        self.assertIn('HTTP 403', row['fulltext_error'])
+
+    def test_a_server_error_by_status_is_still_red(self):
+        """反过来钉一边:带状态码的 503 说的是「等一下再来」,照旧判红、照旧排队。"""
+        key = self.put()
+        down = FeedError('订阅服务返回 HTTP 503；请检查来源或填写专用订阅链接', status=503)
+        status, note, failures = self._materialize(side_effect=down)
         self.assertEqual('error', status)
         self.assertIn('本轮 1 条原文抓取失败', note)
-        self.assertIn('版权', failures[0]['reason'])
+        self.assertNotIn('读不到原文', note)
+        self.assertIn('HTTP 503', failures[0]['reason'])
+        self.assertEqual(('', 1), (self.row(key)['exported_hash'], fulltext.pending('rss')))
+        self.assertEqual([], list((self.root / 'vault').rglob('*.md')))
 
     def test_an_item_not_yet_reached_is_plain_backlog(self):
         """本轮还没轮到的那些只是积压:不判红、不说成故障。"""

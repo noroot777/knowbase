@@ -16,8 +16,9 @@ HN Buzzing 那类来源每条正文长这样 —— 标题、域名、发帖时�
 Lilian Weng、Karpathy 那类 feed 本来就给全文,对它们再抓一次是拿一份启发式
 提取的结果去换作者亲手给的全文 —— 纯粹的降级。
 
-**抓不到不挡路**:壳照旧留着、条目照旧入库,`fulltext_tries` 计次,试满
-`MAX_TRIES` 就离开队列(口径同 `translate`)。一个付费墙后面的链接不该让这条
+**抓不到不挡路**:壳照旧留着、条目照旧入库。再抓也不会变的(验证页、付费墙、
+不是网页、读不出正文)当轮按壳入库,拿不准的(超时、连不上、5xx)一次一次计、
+试满 `MAX_TRIES` 才离开队列(判据在 `_final`)。一个付费墙后面的链接不该让这条
 订阅的内容永远进不了知识库。**而「原文链接后面压根不是网页」要认出来**
 (`readable.html_problem`):一份 PDF 论文解码出来是一段看着像文字的乱码,提取器
 眼里它就是"整篇正文",长度还轻松过关 —— 不认的话补抓报成功、条目离开重试队列、
@@ -27,7 +28,7 @@ Lilian Weng、Karpathy 那类 feed 本来就给全文,对它们再抓一次是�
 (`grab_page.admit`:提取 + 关卡,连先后顺序一起)。一张关卡页/登录墙自己也有
 文字,够长就一路过关 —— 而这条链路写进去就是终态(`fulltext_at` 一落,条目
 退出重试队列,`put_items` 的 `DO NOTHING` 之下再也换不回来)。拒绝的那一下
-**一个字节都不改**:壳留着、`fulltext_at` 不写、`fulltext_tries` 照旧计次。
+**一个字节都不改**:壳留着、`fulltext_at` 不写。
 **而存量里已经被写死的那些,这条准入救不回来**:复查脚本
 (`scripts/feed_fulltext_recheck.py`)只认 `readable.boilerplate_reason`,**这八道一道
 都不借** —— 库里只剩那份纯文字,认出一张关卡页要的地址、DOM 和响应头当时就没存,拿
@@ -100,6 +101,31 @@ class Unconfirmed(FeedError):
     """
 
 
+class Unreadable(FeedError):
+    """对方答的**不是一张网页**(PDF、图片、压缩包,见 `readable.html_problem`)。"""
+
+
+# 对方明确答了「这个地址不给你」的那些状态码之外的 4xx:说的是「等一下再来」。
+_RETRY_STATUS = frozenset({408, 425, 429})
+
+
+def _final(error: Exception) -> bool:
+    """这一次失败是不是**再抓多少次都一样** —— 是就当轮收场,不再占着三轮重试。
+
+    三类:对方自己说它拦了这一次(`Gated`:验证页、登录墙、付费墙)、答的不是
+    网页(`Unreadable`)、明确的 4xx(401/403/404/410 这一族)。它们的共同点是
+    **原因在那个地址上,不在这一次请求上**:实测同一批链接连着三天各失败一次,
+    每天把导出阶段染红一次,第四天照旧按壳入库 —— 多出来的只有那三天的红。
+
+    **拿不准的一律不算**(超时、连不上、解析失败、限流、5xx、没带状态码的
+    `FeedError`):它们留在原来的三次重试里,这一轮没抓到照旧判红。
+    """
+    if isinstance(error, (Gated, Unreadable)):
+        return True
+    status = getattr(error, 'status', 0)
+    return 400 <= status < 500 and status not in _RETRY_STATUS
+
+
 # 判据那一族(谁还排着队、谁的正文还没定下来、谁挂起了、谁试满了)连同
 # `MAX_TRIES` 和这一次补抓的工作身份,整组搬去了 `kb/feeds/fulltext_scope.py`
 # (这边到了 700 行上限),这里**原地再导出**:`fulltext.queued_sql()` /
@@ -144,9 +170,8 @@ def fetch_one(url: str) -> tuple[str, str]:
     **两档拒绝都抛,但抛的不是同一个异常**,理由同上面 `html_problem` 那一档
     (那半句话明确得多,而「抛」这条路保证了 `fetch_pending` 走 `_fail` —— 壳一个
     字节不动、`fulltext_at` 不写):
-    - **确定关卡**(对方拦着你)抛 `Gated`,留在原重试语义里 ——
-      `fulltext_tries` 照旧计次(不计次它就永远排在队首、每轮重抓同一张关卡页),
-      试满 `MAX_TRIES` 按壳入库,口径同「读不懂」那一档。
+    - **确定关卡**(对方拦着你)抛 `Gated`:当轮收场、按壳入库(`_final`),
+      口径同「读不懂」和「不是网页」那两档。
     - **证据不足**(我没能确认哪一段是正文)抛 `Unconfirmed`。它**不计次、一次就
       挂起**:那半句话记进 `fulltext_hold`,`queued_sql` 把它排除,等人看一眼
       (`held()`),人点一次 `release()` 放回队列。再敲同一扇门不会让我们知道得
@@ -165,7 +190,7 @@ def fetch_one(url: str) -> tuple[str, str]:
     if markdown := from_response(response):
         return markdown, ''
     if problem := readable.html_problem(response.body, response.headers):
-        raise FeedError(problem)
+        raise Unreadable(problem)
     seen = grab_page.admit(response.url or url,
                            readable.decode(response.body, response.headers),
                            headers=response.headers)
@@ -273,7 +298,7 @@ def _save(key: str, body: str, seen: tuple[str, int, str, str, int]) -> bool:
 
 
 def _fail(key: str, error: Exception | str, seen: tuple[str, int, str, str, int],
-          hold: str | None = None, *, count: bool = True) -> bool:
+          hold: str | None = None, *, count: bool = True, settle: bool = False) -> bool:
     """这一条补抓失败了。返回「记上了没有」。
 
     **判据同 `_save`,理由也同**:这次失败说的是**取样那一版**(`seen`)去原文
@@ -297,13 +322,22 @@ def _fail(key: str, error: Exception | str, seen: tuple[str, int, str, str, int]
       结论** —— 超时只说明这一次没拿到。
 
     `count=False` 只给挂起那一档用:它不扣确定失败的预算(理由在 `queued_sql`)。
+
+    `settle=True` = 这一次的原因再抓也不会变(`_final`,以及拿到一页却读不出正文):
+    **额度一次记满**,这一条当轮离开队列、按壳走完后面的流程。写成「记满」而不是
+    另立一列,是因为「离开队列 / 按壳导出 / 不判红 / 人可以把额度还回去」这四处
+    消费方认的都是 `fulltext_tries>=MAX_TRIES` 这一个口径(`queued_sql`、
+    `exhausted_sql`)。
     """
     sets = ['fulltext_error=?']
     args: list = [str(error)[:600] or type(error).__name__]
     if hold is not None:
         sets.append('fulltext_hold=?')
         args.append(hold[:600])
-    if count:
+    if settle:
+        sets.append('fulltext_tries=max(fulltext_tries+1,?)')
+        args.append(MAX_TRIES)
+    elif count:
         sets.append('fulltext_tries=fulltext_tries+1')
     with reg.db() as c:
         cur = c.execute(f'UPDATE feed_items SET {",".join(sets)}'
@@ -358,8 +392,12 @@ def fetch_pending(kind: str, limit: int | None = None, progress=None,
     不为点名那几条另跑一轮:另跑一轮会让失败后仍留在队列里的那几条在同一轮被抓
     两次(两次联网、两次扣额度)。
     """
+    # `settled` 和 `held` 一样是**加一个说明**:它是 `failed` + `empty` 里当轮就
+    # 收场的那几条(`_final`、读不出正文)。它们不进 `errors` —— 那份明细是导出
+    # 阶段判红时展开给人看的,而这几条是按设计收的场。
     summary = {'done': 0, 'failed': 0, 'empty': 0, 'left': 0, 'stale': 0, 'held': 0,
-               'shelved': 0, 'errors': [], 'failed_keys': [], 'stopped': False}
+               'settled': 0, 'shelved': 0, 'errors': [], 'failed_keys': [],
+               'stopped': False}
     cond, cargs = queued_sql()
     picked = list(dict.fromkeys(keys))
     # 点名的那几条排在最前面。其余三项排序逐字不变。
@@ -423,20 +461,26 @@ def fetch_pending(kind: str, limit: int | None = None, progress=None,
                 # 要看的就是那半句话)。`held` 是**加一个说明**,不是换一种分类。
                 # **三类结果对 `fulltext_hold` 做三件不同的事**(判据和实测后果在
                 # `_fail` 头上):证据不足 → 写那半句话、挂起、**不扣确定失败的
-                # 预算**;`Gated`(对方自己说它拦了)→ 查清了,清掉待办、照旧计次;
+                # 预算**;`Gated`(对方自己说它拦了)→ 查清了,清掉待办;
                 # 其余(超时、连不上、对方 500)→ **什么都没查清,那一列原样不动**。
+                # **计次是另一个维度**(`_final`):再抓也不会变的当轮收场,
+                # 拿不准的照旧一次一次计。
                 held_say = str(error)[:600] if isinstance(error, Unconfirmed) else None
                 if isinstance(error, Gated):
                     held_say = ''
+                final = not held_say and _final(error)
                 if not _fail(item['key'], error, work_version(item), held_say,
-                             count=held_say in (None, '')):
+                             count=held_say in (None, ''), settle=final):
                     summary['stale'] += 1
                 else:
                     summary['failed'] += 1
                     if held_say:
                         summary['held'] += 1
                     summary['failed_keys'].append(item['key'])
-                    summary['errors'].append(_failure(item, error, kind))
+                    if final:
+                        summary['settled'] += 1
+                    else:
+                        summary['errors'].append(_failure(item, error, kind))
             elif body is _SHELVED:
                 # 人在这一轮中途把它暂缓 / 不再收录了:**一次请求都没发**,额度和
                 # 待办一个字没动,恢复之后它回到队列照旧被取。不混进 `stale`
@@ -454,18 +498,17 @@ def fetch_pending(kind: str, limit: int | None = None, progress=None,
                     summary['stale'] += 1
             else:
                 # 页面抓到了,但那上面认不出一块像正文的内容(付费墙、纯 JS 渲染、
-                # 一张图,或者赢出来那一块判成了样板区)。按失败计次:重试三轮之后
-                # 它就离开队列,按壳入库 —— 不计次的话这条永远排在队首,每一轮都
-                # 重抓同一个读不懂的页面。
+                # 一张图,或者赢出来那一块判成了样板区)。同一页再抓一次,提取器
+                # 看到的还是同一页:当轮收场、按壳入库。
                 # `why` 非空就用它:样板区那一档的原因是明确的,面板上要说得出是
                 # 哪一类(口径同 `fetch_one` 对 `html_problem` 那段)。
                 said = why or '页面上没有识别出正文，可能需要登录或由脚本渲染'
-                if not _fail(item['key'], said, work_version(item)):
+                if not _fail(item['key'], said, work_version(item), settle=True):
                     summary['stale'] += 1
                 else:
                     summary['empty'] += 1
+                    summary['settled'] += 1
                     summary['failed_keys'].append(item['key'])
-                    summary['errors'].append(_failure(item, said, kind))
             if progress:
                 # 作废那几条也算「处理过了」:不算的话进度条到不了头(面板上那一行
                 # 会永远停在 N-1/N)。
@@ -483,6 +526,8 @@ def summarize(summary: dict) -> str:
         text += f",{summary['failed']} 条抓取失败"
     if summary['empty']:
         text += f",{summary['empty']} 条没能识别出正文"
+    if summary.get('settled'):
+        text += f"（其中 {summary['settled']} 条再抓也读不到原文，已按订阅自带的内容入库）"
     if summary.get('held'):
         # **「证据不足」要在这句话里露面。** 它是 `failed` 的一个子集,所以不另报
         # 一个数 —— 报的是「其中几条我没能判断」,因为它们的下一步和别的失败不同:

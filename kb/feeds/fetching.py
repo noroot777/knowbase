@@ -53,7 +53,12 @@ _MARK_RUN = re.compile(r' *[\x02\x03][\x02\x03 ]*')
 
 
 class FeedError(ValueError):
-    pass
+    """`status`:对方答了一个 HTTP 错误码时带上它(没有就是 0),给要分「下次还
+    值不值得再试」的消费方用(`fulltext._final`)。文案照旧只在第一个参数里。"""
+
+    def __init__(self, *args, status: int = 0):
+        super().__init__(*args)
+        self.status = status
 
 
 class Gated(FeedError):
@@ -278,7 +283,8 @@ def request(url: str, headers: dict | None = None, *, deadline: float | None = N
                                 # 张表原先把 429/503 也算进去,这句准确的限流提示
                                 # 从此不可达)。
                                 hint = '；服务限流，请稍后重试' if r.status_code == 429 else '；请检查来源或填写专用订阅链接'
-                                raise FeedError(f'订阅服务返回 HTTP {r.status_code}{hint}')
+                                raise FeedError(f'订阅服务返回 HTTP {r.status_code}{hint}',
+                                                status=r.status_code)
                             content = bytearray()
                             for block in r.iter_bytes():
                                 remaining(deadline, collect_deadline)

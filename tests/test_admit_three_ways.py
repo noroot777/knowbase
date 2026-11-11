@@ -137,6 +137,10 @@ class ResponseIdentityTests(AdmitCase):
                 # **确定关卡不留「等人看一眼」的待办**:它已经查清了
                 self.assertEqual('', row['fulltext_hold'])
                 self.assertIn('验证', row['fulltext_error'])
+                # 查清了也就不用再敲:当轮离开队列,不进这一轮的失败明细
+                self.assertEqual((fulltext.MAX_TRIES, 0),
+                                 (row['fulltext_tries'], fulltext.pending('rss')))
+                self.assertEqual((1, []), (summary['settled'], summary['errors']))
 
     def test_a_cdn_fingerprint_alone_does_not_refuse_anything(self):
         """**反过来钉一边。** 被 Cloudflare 代理的站点占了一大片互联网,它们的正常
@@ -323,9 +327,12 @@ class EvidenceTooThinTests(AdmitCase):
         **只有两件事有资格清掉那个待办**:真拿到了正文(`_save`),或者对方自己说
         它拦了这一次请求(`Gated`,那是查清了,下一条钉它)。
         """
-        for name, failure in (('超时', FeedError('订阅连接超时，请稍后重试')),
-                              ('拿到一页但认不出正文',
-                               '页面上没有识别出正文，可能需要登录或由脚本渲染')):
+        # 第三项照 `fetch_pending` 实际怎么调写:超时一次一次计,读不出正文那一支
+        # 当轮把额度记满(`settle=True`)—— **两种都不碰 hold**。
+        for name, failure, settle in (
+                ('超时', FeedError('订阅连接超时，请稍后重试'), False),
+                ('拿到一页但认不出正文',
+                 '页面上没有识别出正文，可能需要登录或由脚本渲染', True)):
             with self.subTest(settled_nothing=name):
                 self.setUp()
                 key = self.put()
@@ -337,14 +344,15 @@ class EvidenceTooThinTests(AdmitCase):
                 self.assertNotEqual('', said)
                 # 这一轮是在 `release` 之前就发出去的,所以它那份取样仍然有效
                 self.assertTrue(fulltext._fail(key, failure,
-                                               fulltext.work_version(row)))
+                                               fulltext.work_version(row), settle=settle))
                 after = self.row(key)
                 self.assertEqual(SHELL, after['body'])            # 正文一个字节没动
                 self.assertEqual('', after['fulltext_at'])
                 # **这一次什么都没查清,所以那个待办原样留着**
                 self.assertEqual(said, after['fulltext_hold'])
                 self.assertEqual([key], [r['key'] for r in fulltext.held('rss')])
-                self.assertEqual(1, after['fulltext_tries'])      # 它是一次确定失败
+                self.assertEqual(fulltext.MAX_TRIES if settle else 1,
+                                 after['fulltext_tries'])
 
     def test_a_definite_gate_does_clear_an_earlier_hold(self):
         """**反过来钉一边:查清了的就该清掉。** 先判出证据不足、下一轮对方自己说
@@ -360,7 +368,8 @@ class EvidenceTooThinTests(AdmitCase):
             fulltext.fetch_pending('rss')
         row = self.row(key)
         self.assertEqual('', row['fulltext_hold'])
-        self.assertEqual(1, row['fulltext_tries'])       # 确定关卡照旧计次
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])   # 确定关卡:额度一次记满
+        self.assertEqual(0, fulltext.pending('rss'))     # 既不等人、也不再排队
         self.assertEqual([], fulltext.held('rss'))
 
     def test_turning_fulltext_off_takes_the_item_off_the_human_todo_list(self):
@@ -457,6 +466,10 @@ class ResponseGateBeatsFormatDispatchTests(AdmitCase):
                 # 确定关卡:查清了,所以不留「等人看一眼」的待办
                 self.assertEqual('', row['fulltext_hold'])
                 self.assertEqual([], fulltext.held('rss'))
+                # 传输层认出来的关卡同样当轮收场(和 `admit` 认出来的那一支同一个出口)
+                self.assertEqual((fulltext.MAX_TRIES, 0),
+                                 (row['fulltext_tries'], fulltext.pending('rss')))
+                self.assertEqual((1, []), (summary['settled'], summary['errors']))
 
     def test_manual_grab_refuses_the_same_response_at_the_same_four_exits(self):
         """**手动收录这一端**:同一个响应、同一个结论。两端各拼一遍的话,其中一头
@@ -505,6 +518,8 @@ class ResponseGateBeatsFormatDispatchTests(AdmitCase):
                     fetching.request('https://e.org/post', {})
                 self.assertIn(says, str(caught.exception))
                 self.assertNotIn('验证', str(caught.exception))
+                # 状态码原样带出来:补抓那边靠它分「再抓也一样」和「等一下再来」
+                self.assertEqual(status, caught.exception.status)
         # 带着关卡头的那一张换成 `Gated`,话术也跟着换
         self.transport(lambda r: httpx.Response(403, content=b'',
                                                 headers={'cf-mitigated': 'challenge'}))

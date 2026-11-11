@@ -254,7 +254,8 @@ class LateFulltextTests(GrabCase):
 
     def test_a_late_empty_result_after_a_title_only_replace_is_not_charged(self):
         """第三个交付点(页面抓到了、认不出正文)走的是同一份 `_fail`,也不许
-        扣新那一版的额度 —— 扣满三次它就离开补抓队列、按壳入库。"""
+        扣新那一版的额度 —— 这一支一记就是记满,记上去新那一版当场离开补抓
+        队列、按壳入库。"""
         seen = self._queued()
 
         def fetch_one(url):

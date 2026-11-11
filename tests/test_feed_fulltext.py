@@ -227,15 +227,102 @@ class FetchTests(FullTextCase):
         self.assertIn('超时', row['fulltext_error'])
         self.assertEqual('', row['fulltext_at'])    # 还在队列里,下一轮重试
 
-    def test_a_page_without_a_recognisable_body_also_counts_a_try(self):
-        # 不计次的话这一条永远排在队首,每一轮都重抓同一个读不懂的页面(付费墙、
-        # 纯 JS 渲染),而它永远不会离开队列、也就永远挡着后面的条目。
+    def test_a_page_without_a_recognisable_body_settles_in_the_same_round(self):
+        # 同一页再抓一次,提取器看到的还是同一页(付费墙、纯 JS 渲染):额度一次
+        # 记满,当轮离开队列、按壳走完后面的流程 —— 不占着三轮重试,也不进这一轮
+        # 的失败明细(那份明细是导出判红时展开给人看的)。
         key = self.put()
         with patch.object(fulltext, 'request',
-                          Mock(return_value=page('<html><body><p>Please enable JS.</p></body></html>'))):
+                          Mock(return_value=page('<html><body><p>Please enable JS.</p></body></html>'))) as req:
             summary = fulltext.fetch_pending('rss')
-        self.assertEqual((1, 0), (summary['empty'], summary['done']))
-        self.assertEqual((SHELL, 1), (self.row(key)['body'], self.row(key)['fulltext_tries']))
+            fulltext.fetch_pending('rss')
+        row = self.row(key)
+        self.assertEqual((SHELL, ''), (row['body'], row['fulltext_at']))   # 壳一个字没动
+        self.assertEqual(0, fulltext.pending('rss'))                       # 当轮出队
+        self.assertEqual(1, req.call_count)                                # 下一轮不再敲对方
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
+        self.assertIn('没有识别出正文', row['fulltext_error'])
+        self.assertEqual((1, 0, 1), (summary['empty'], summary['done'], summary['settled']))
+        self.assertEqual(([key], []), (summary['failed_keys'], summary['errors']))
+
+    def _answer_by_status(self, statuses):
+        """每个状态码摆一条壳,原文链接各回各的 HTTP 错误(带 `status`,同真传输层)。
+        `None` 那一条是没带状态码的失败(超时、连不上那一类)。"""
+        keys = {s: self.put(url=f'https://e.org/http-{s}', title=f'HTTP {s}')
+                for s in statuses}
+
+        def refuse(url, headers=None, **kwargs):
+            tail = url.rsplit('-', 1)[1]
+            if tail == 'None':
+                raise FeedError('订阅连接超时')
+            raise FeedError(f'订阅服务返回 HTTP {tail}', status=int(tail))
+
+        return keys, Mock(side_effect=refuse)
+
+    def test_a_refusal_by_status_settles_in_the_same_round(self):
+        """对方明确答了「这个地址不给你」:再抓多少次都一样,当轮按壳收场。"""
+        keys, req = self._answer_by_status((401, 403, 404, 410))
+        with patch.object(fulltext, 'request', req):
+            summary = fulltext.fetch_pending('rss')
+            fulltext.fetch_pending('rss')
+        for status, key in keys.items():
+            with self.subTest(status=status):
+                row = self.row(key)
+                self.assertEqual((SHELL, ''), (row['body'], row['fulltext_at']))
+                self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
+                self.assertIn(f'HTTP {status}', row['fulltext_error'])   # 原因照旧记着
+                self.assertEqual('', row['fulltext_hold'])
+        self.assertEqual(0, fulltext.pending('rss'))            # 四条都离开了补抓队列
+        self.assertEqual(4, translate.pending('rss'))           # 当轮就轮得到翻译(译的是壳)
+        self.assertEqual(4, req.call_count)                     # 第二轮一次都没再敲
+        self.assertEqual((4, 4, []), (summary['failed'], summary['settled'], summary['errors']))
+        self.assertEqual(sorted(keys.values()), sorted(summary['failed_keys']))
+
+    def test_a_failure_that_may_pass_is_still_counted_one_try_at_a_time(self):
+        """反过来钉一边:限流、对方不可用、没带状态码的失败 —— 照旧一次一次计、
+        还排在队列里、进这一轮的失败明细。一律当轮收场的实现在这里会红。"""
+        keys, req = self._answer_by_status((408, 425, 429, 500, 503, None))
+        with patch.object(fulltext, 'request', req):
+            summary = fulltext.fetch_pending('rss')
+        for status, key in keys.items():
+            with self.subTest(status=status):
+                row = self.row(key)
+                self.assertEqual((SHELL, '', 1), (row['body'], row['fulltext_at'],
+                                                  row['fulltext_tries']))
+        self.assertEqual(6, fulltext.pending('rss'))            # 都还排着队
+        self.assertEqual(0, translate.pending('rss'))           # 正文没定下来,先不译
+        self.assertEqual((6, 0, 6), (summary['failed'], summary['settled'],
+                                     len(summary['errors'])))
+        with patch.object(fulltext, 'request', req):
+            fulltext.fetch_pending('rss')
+        self.assertEqual(12, req.call_count)                    # 下一轮每一条都再试了一次
+        self.assertEqual({2}, {self.row(k)['fulltext_tries'] for k in keys.values()})
+
+    def test_a_pdf_link_is_in_the_vault_as_its_shell_after_one_round(self):
+        """端到端后果:原文是 PDF 的那一条,一轮之后按壳进了知识库,导出阶段不红。"""
+        key = self.put(url='https://e.org/paper.pdf', title='Research paper')
+        pdf = Response(200, 'https://e.org/paper.pdf', b'%PDF-1.4\n1 0 obj\n<< >>\nendobj\n',
+                       {'content-type': 'application/pdf'})
+        with patch.object(fulltext, 'request', Mock(return_value=pdf)):
+            summary = fulltext.fetch_pending('rss')
+        stages = []
+        with patch.object(sync, '_stage', lambda *a, **k: stages.append((a, k))):
+            sync.export('rss', fetched=summary)
+        row = self.row(key)
+        meta, body = parse_frontmatter(
+            (self.root / 'vault' / 'source' / 'rss' / (key + '.md')).read_text())
+        self.assertIn('HN Points', body)                        # 写进去的是 feed 那份壳
+        self.assertNotIn('%PDF', body)
+        self.assertEqual('summary', meta['content_kind'])
+        self.assertEqual(row['content_hash'], row['exported_hash'])
+        (_, status, note), extra = stages[-1]
+        self.assertEqual(('ok', []), (status, extra.get('failures') or []))
+        self.assertIn('1 条读不到原文', note)
+        self.assertNotIn('原文抓取失败', note)
+        self.assertEqual((SHELL, fulltext.MAX_TRIES), (row['body'], row['fulltext_tries']))
+        self.assertIn('不是网页', row['fulltext_error'])
+        self.assertEqual((0, 1, 1, []), (summary['done'], summary['failed'],
+                                         summary['settled'], summary['errors']))
 
     def test_one_bad_link_does_not_take_the_round_down(self):
         good = self.put()

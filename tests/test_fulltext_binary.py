@@ -93,7 +93,7 @@ class ResponseKindTests(unittest.TestCase):
 
 
 class BinaryBodyTests(FullTextCase):
-    """原文链接后面不是网页时:按抓取失败处理,不许把文件语法当成正文。
+    """原文链接后面不是网页时:按抓取失败处理、当轮按壳收场,不许把文件语法当成正文。
 
     审查实测的那一档:PDF 论文。`decode` 按 `errors='replace'` 把那堆字节解成
     一段 `%PDF-1.4 1 0 obj …` 加几百个替换字符,提取器眼里"整篇都是正文"、长度
@@ -108,14 +108,16 @@ class BinaryBodyTests(FullTextCase):
                           Mock(return_value=raw(pdf_bytes(), 'application/pdf'))):
             summary = fulltext.fetch_pending('rss')
         row = self.row(key)
-        # 后果先断言:壳原样留着、没拿乱码去买翻译、还排在补抓队列里。
+        # 后果先断言:壳原样留着、库里一个乱码都没有;这一条当轮离开补抓队列,
+        # 排进翻译的是那份壳 —— 同一个 PDF 再抓一次还是 PDF。
         self.assertEqual(SHELL, row['body'])
         self.assertEqual(0, row['body'].count('\ufffd'))
-        self.assertEqual((0, 1), (translate.pending('rss'), fulltext.pending('rss')))
+        self.assertEqual((1, 0), (translate.pending('rss'), fulltext.pending('rss')))
         self.assertEqual('', row['fulltext_at'])
         # 记成失败而不是"认不出正文":面板上要说得出是哪一类。
         self.assertEqual((0, 1, 0), (summary['done'], summary['failed'], summary['empty']))
-        self.assertEqual(1, row['fulltext_tries'])
+        self.assertEqual((1, []), (summary['settled'], summary['errors']))
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
         self.assertIn('不是网页', row['fulltext_error'])
 
     def test_a_utf16_page_is_not_mistaken_for_a_binary(self):
@@ -194,7 +196,8 @@ class BinaryBodyTests(FullTextCase):
     def test_a_wide_page_with_neither_bom_nor_charset_fails_safe(self):
         """两样都没有的那一格:照旧安全失败,不许冒充"已取得正文"。
 
-        猜编码不是这一轮要做的事。NUL 还在就拦下、计次重试,壳原样留着 ——
+        猜编码不是这一轮要做的事。NUL 还在就拦下、当轮按壳收场(同一份字节再抓
+        一次还是读不对),壳原样留着 ——
         「可以不支持某种编码,但不能把"没读对"说成"已取得正文"」。
         """
         key = self.put()
@@ -205,8 +208,9 @@ class BinaryBodyTests(FullTextCase):
         self.assertEqual((0, 1), (summary['done'], summary['failed']))
         self.assertEqual(SHELL, row['body'])
         self.assertEqual('', row['fulltext_at'])
-        self.assertEqual(1, row['fulltext_tries'])
-        self.assertEqual(1, fulltext.pending('rss'))
+        self.assertEqual(fulltext.MAX_TRIES, row['fulltext_tries'])
+        self.assertEqual(0, fulltext.pending('rss'))
+        self.assertIn('二进制', row['fulltext_error'])
 
     def test_the_release_check_asks_the_real_decoder(self):
         """直测那道放行判据:它拿 `decode` 真解一次,不是另问一张编码名单。
@@ -219,16 +223,19 @@ class BinaryBodyTests(FullTextCase):
                 head = {'content-type': mime} if mime else {}
                 self.assertEqual('', readable.html_problem(body, head))
 
-    def test_the_exhausted_pdf_link_still_leaves_the_queue(self):
-        """出口还在:试满 MAX_TRIES 之后它按壳入库,不会永远挡在知识库外面。"""
+    def test_a_pdf_link_leaves_the_queue_in_one_round_whatever_it_spent_before(self):
+        """出口不用等三轮:此前只超时过一次的那一条,这一轮读到 PDF 就把额度记满、
+        按壳入库 —— 记的是「满」不是「加一」,否则它还要再白抓一轮。"""
         key = self.put(url='https://e.org/paper.pdf')
         with reg.db() as c:
-            c.execute('UPDATE feed_items SET fulltext_tries=? WHERE key=?',
-                      (fulltext.MAX_TRIES - 1, key))
+            c.execute('UPDATE feed_items SET fulltext_tries=1 WHERE key=?', (key,))
         with patch.object(fulltext, 'request',
-                          Mock(return_value=raw(pdf_bytes(), 'application/pdf'))):
+                          Mock(return_value=raw(pdf_bytes(), 'application/pdf'))) as req:
             fulltext.fetch_pending('rss')
+            fulltext.fetch_pending('rss')
+        self.assertEqual(fulltext.MAX_TRIES, self.row(key)['fulltext_tries'])
         self.assertEqual(0, fulltext.pending('rss'))
+        self.assertEqual(1, req.call_count)               # 出队之后不再敲对方
         sync.export('rss')
         self.assertTrue((self.root / 'vault' / 'source' / 'rss' / (key + '.md')).exists())
 

@@ -402,8 +402,7 @@ def _export(kind: str, hold_untranslated: bool = False,
     # 同一篇又要重做。队列有出口(试满 `fulltext.MAX_TRIES` 就按壳导出),所以
     # 一个付费墙后面的链接不会让这条内容永远进不了知识库。
     #
-    # 这里不像翻译那样留一个开关:翻译"整个被跳过"是有的(没配 key),那时扣着
-    # 就等于永久扣着;而补抓不需要任何配置,抓不动会自己计次出队。
+    # 这里不留开关:补抓不需要任何配置,抓不动会自己出队(翻译没配 key 时会永久扣着)。
     #
     # **收窄 base 的那一句排在所有统计之后**(和下面翻译那道同一个位置):
     # `queue`/`cond` 那几条统计语句各自只带 `kind` 一个占位符,拼参数时用的是
@@ -660,6 +659,8 @@ def _export(kind: str, hold_untranslated: bool = False,
                  f'（排队重试，库里仍是链接内容）')
     if refetch - refetch_bad > 0:
         note += f'，{refetch - refetch_bad} 条等待原文正文覆盖'
+    if settled := (fetched or {}).get('settled'):
+        note += f'，{settled} 条读不到原文（按订阅自带的内容入库）'
     # 失败那两档各拆成「本轮」和「此前」:它们是两件事,混成一个数就既说不清
     # 这一轮到底出没出故障,也说不清那个数字为什么天天不变(2026-10-08 实测:
     # 63 条陈年失败连着让每一轮导出判红,而那几轮一次模型调用都没失败)。
@@ -686,8 +687,7 @@ def _export(kind: str, hold_untranslated: bool = False,
     # 让它们把每一轮都染红,红点就不再指向任何一次真实故障。文案里照样如实
     # 列着,只是不判红。
     #
-    # 补抓那两档同理只认本轮:口径、理由和出口规则(试满 `fulltext.MAX_TRIES`
-    # 按壳入库)跟翻译一模一样,所以两边共用 `_new_failures`。
+    # 补抓那两档同理只认本轮、还留在队列里的,所以两边共用 `_new_failures`。
     bad = fresh_new + shipped_new
     fetch_bad = fetch_fresh_new + fetch_shipped_new
     fails = errors + ([] if not bad else (translated or {}).get('errors') or [])
