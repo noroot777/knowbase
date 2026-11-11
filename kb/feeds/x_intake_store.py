@@ -21,7 +21,7 @@ from kb.maintenance import LockBusy, maintenance_lock
 # 存条目 / 水位那几笔**单次**等维护锁的上限(秒)。原来是 0(拿不到当场报「本机待续」),那时
 # 来源串着跑,大V观点抓取期间没有别人持锁;各来源同时跑之后,订阅源导出、YouTube 入库都会
 # 短暂攥着它,零等待就是让这一路平白交一轮「待续」。**观测那一笔(`set_block`)照旧零等待**:
-# 它的契约是「拿不到只警告、原话先随结果交上去」,见 docs/x-incremental-intake.md。
+# 它的契约是「拿不到只警告、原话先随结果交上去」,见 docs/decisions/x-channels.md。
 LOCK_WAIT = float(os.environ.get('KB_X_LOCK_WAIT') or 300)
 
 # **单次上限不是边界,整轮才是**(`bounded`)。这几笔是逐账号调的,每一笔各拿一份完整的

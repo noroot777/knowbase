@@ -98,8 +98,7 @@
 
 /* **两栏，880 宽。** 一栏排下来正文内容 1240px，而弹窗可视区在 900/800/720 三种
    窗口高下只有 566/476/404 —— 要滚 674~836px 才看得全，「跑哪些步骤」那一组永远
-   在屏幕外。两栏之后内容压到 360px，三种高度都一屏全见（可点对比稿
-   docs/demo/sync-space.html，那页底下那行读数是页面自己量 scrollHeight 得来的）。 */
+   在屏幕外。两栏之后内容压到 360px，三种高度都一屏全见。 */
 .pipe-setup { width: min(880px,94vw); display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .pipe-setup-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 26px; align-items: start; }
 /* 左右两栏各自的最后一块不再往下垫一截 —— 两栏不等高，垫出来的是空白 */
