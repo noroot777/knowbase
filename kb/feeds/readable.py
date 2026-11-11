@@ -207,9 +207,8 @@ def html_problem(body: bytes, headers: dict | None = None) -> str:
       中文标题丢失、导航和评论全混进正文、7 个替换字符,UTF-16/UTF-32 各一次)。
       直接调 `decode` 就没有"两张名单"可言:解对了没有 NUL,解不出来 NUL 还在。
 
-    调用方把它当抓取失败处理(计次、保留 feed 原本那份壳):PDF 这种链接重试
-    三轮都不会变成网页,而那正是 `fulltext.MAX_TRIES` 这个出口要收的东西 ——
-    比起"成功了"这个结论,多两次请求便宜得多。
+    调用方把它当抓取失败处理(保留 feed 原本那份壳、当轮按壳入库,见
+    `fulltext._final`):PDF 这种链接再抓多少次都不会变成网页。
     """
     ctype = ''
     for name, value in (headers or {}).items():
@@ -411,18 +410,63 @@ def _gone(node) -> bool:
     return node.parent is None and node.name not in ('html', '[document]')
 
 
-def _strip(soup) -> None:
+# 名字里带着这些词的容器,哪怕装着页面上大半的文字也照剔(`_wraps` 不给它们放行):
+# 它们自己就是成段的话,却不是文章 —— 评论区、作者卡、同意弹窗、订阅与推广。
+_NEVER_WRAPS = re.compile(
+    r'(?:^|[-_\s])(?:comment|comments|disqus|respond|author|byline|cookie|consent|gdpr|'
+    r'popup|modal|overlay|subscribe|newsletter|signup|promo|promotion|advert|ads|adsense)'
+    r'(?:[-_\s]|$)', re.I)
+# 整个名字就是这个词 = 它在说自己(`class="hidden"`);只是名字的一截
+# (`overflow-hidden`、`field-label-hidden`)说的是别的东西怎么摆。
+_HIDDEN_NAMES = frozenset('hidden offscreen sr-only screen-reader skip'.split())
+# 一个容器装着页面上这么大比例的文字,就不是外围部件。
+_WRAP_SHARE = 0.5
+
+
+def _wraps(tag, total: int) -> bool:
+    """这个名字像外围部件的容器,其实是**包着正文的那一层**吗。
+
+    只在 `extract_or_reason` 的第二遍里问(第一遍什么都没提取出来之后)。名单认的
+    是 class 里的一截,而布局类的名字常常只是在说页面怎么摆:`content-sidebar-wrap`、
+    `has-breadcrumb`、`overflow-hidden`、`elementor-widget-container`、blogspot 的
+    `widget Blog` —— 实测 142 张提取为空的页面里有一半是正文连同这一层一起被剔了。
+
+    判据是**份额**:页面上大半的文字都在它里面。靠属性声明身份的(`role`、
+    `aria-hidden`)和 `_NEVER_WRAPS` / `_HIDDEN_NAMES` 那几类不放行。
+    """
+    if (tag.get('role') or '').strip().lower() in _DROP_ROLES or tag.get('aria-hidden') == 'true':
+        return False
+    names = [*(tag.get('class') or []), tag.get('id') or '']
+    if any(name.lower() in _HIDDEN_NAMES for name in names):
+        return False
+    if _NEVER_WRAPS.search(_CAMEL.sub(' ', ' '.join(names))):
+        return False
+    return len(tag.get_text(' ', strip=True)) > total * _WRAP_SHARE
+
+
+def _strip(soup, lenient: bool = False) -> None:
     for node in soup(_DROP_TAGS):
         if not _gone(node):
             node.decompose()
     for node in soup.find_all(_DROP_OUTSIDE):
         if not _gone(node) and not node.find_parent(['article', 'main']):
             node.decompose()
+    if lenient:
+        # 放宽的那一遍里,带 `hidden` 属性的一律不要。脚本渲染的页面上留在 HTML 里的
+        # 常常只剩这种备用文案(实测 GitHub 的 PR 页:包装层放行之后,赢出来的是
+        # 一段藏着的「Add this suggestion to a batch…」)。**第一遍不能这么剔**:流式
+        # 渲染的站点把正文先放在 `<div hidden id="S:1">` 里,实测会让读得出的页面
+        # 变成读不出。两遍的取舍相反是因为代价相反 —— 这一遍多剔的后果只是照旧
+        # 按壳入库。
+        for node in soup.find_all(hidden=True):
+            if not _gone(node):
+                node.decompose()
+    total = len(soup.get_text(' ', strip=True)) if lenient else 0
     # 语义标签不参与噪声剔除:`<article class="post-header">` 里的 header 说的是
     # "这是文章的开头",不是"这是站点页眉" —— 按 class 名把它删掉就会从正文顶上
     # 切掉一截。页面外围部件用的是 div/section,它们才是这条规则的射程。
     for node in soup.find_all(['div', 'section', 'ul', 'ol', 'figure', 'table']):
-        if not _gone(node) and _noisy(node):
+        if not _gone(node) and _noisy(node) and not (lenient and _wraps(node, total)):
             node.decompose()
 
 
@@ -496,7 +540,7 @@ def boilerplate_reason(text: str) -> str:
     纯文本判据用得上。两道的射程不重叠。
 
     判中之后 `extract` 返回空串,调用方按"这一页读不懂"处理:壳照旧留着、
-    `fulltext_tries` 计次、试满 `MAX_TRIES` 出队(口径同注释顶上那段)。
+    当轮按壳入库。
     **宁可少补一篇**,也不能把版权声明译了写进知识库。
     """
     parts = [s for s in _SENTENCE.split(text) if s and s.strip()]
@@ -527,8 +571,18 @@ def extract_or_reason(html: str) -> tuple[str, str]:
     """
     if not html or (len(html) > MAX_HTML and markup_size(html) > MAX_HTML):
         return '', ''
+    text, why = _extract(html, lenient=False)
+    if text:
+        return text, ''
+    # **第一遍什么都没读出来才有第二遍**:按名字剔外围部件那一步放宽一处(`_wraps`),
+    # 其余每一道门槛原样再过一遍。读得出来的页面不走到这里,结果一个字都不变。
+    again, why_again = _extract(html, lenient=True)
+    return (again, '') if again else ('', why or why_again)
+
+
+def _extract(html: str, lenient: bool) -> tuple[str, str]:
     soup = BeautifulSoup(html, 'html.parser')
-    _strip(soup)
+    _strip(soup, lenient)
     root = soup.find('body') or soup
     candidates = root.find_all(_CANDIDATE_TAGS)
     if len(candidates) > MAX_CANDIDATES:
