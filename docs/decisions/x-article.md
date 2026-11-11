@@ -1,7 +1,7 @@
 # X 长文(Article)的正文补全与地址识别
 
-管 `kb/feeds/x_article.py`(取一次长文正文:接口、回包结构判定、浏览器后路、Draft.js 渲染)和它拆出去的两份
-`x_article_links.py` / `x_article_nest.py`(地址识别与起点判据)、扩展目录里的 `x_article_read.js`(读文章页的
+管 `kb/feeds/x_article.py`(取一次长文正文:接口、回包结构判定、浏览器后路、Draft.js 渲染)和它拆出去的
+`x_article_links.py`(地址识别与起点判据)、扩展目录里的 `x_article_read.js`(读文章页的
 脚本)、人工补长文
 (`x_article_capture.py`、`kb/web/x_article_capture_api.py`)、存量回填 `scripts/x_article_backfill.py`。
 
@@ -289,7 +289,7 @@
 
 回归 `tests/test_x_article_host.py`。
 
-### 地址识别:`_nested` 的三步(`x_article_nest.py`)
+### 地址识别:`_nested` 的三步(`x_article_links.py` 前半)
 
 - **三步**:①从候选起点**从右往左**逐字吃 `_URL_RUN` 字符得到那一段 `run`,里面找不到外层起手式
   (`_OUTER_START` = `https?://` 或 `www.`)就不是嵌套;②有**还开着**的起手式时(取**最左**那一个),两种
@@ -488,11 +488,11 @@
 
 ### 文件拆分与再导出
 
-- 拆出去的两份(`x_article_links.py`、`x_article_nest.py`)全是纯
+- 拆出去的那一份(`x_article_links.py`)全是纯
   函数 / 纯数据、没有模块级可变状态、没有被任何测试打桩。**`API` / `PAGE_WAIT` / `BROWSER_FALLBACK` /
   `MAX_CHARS` 连同 `render` / `fetch` / `request` 一个都不许搬出 `x_article.py`** —— 它们被
   `patch.object(x_article, …)` 改过,搬走之后打桩只改到一份副本。
-- **搬过去的名字一律原样再导出**(`x_article_nest` → `x_article_links` → `x_article`),所以
+- **搬过去的名字一律原样再导出**(`x_article_links` → `x_article`),所以
   `x_article.lead_text` / `.needs_article` / `.HINT` / `._first` / `._ARTICLE_LINK` / `._URL_RUN` /
   `._code_body` / `.ArticleUnavailable`、`x_article_links._nested` / `._text_closed` 这些对外入口、直测入口
   和打桩点(`_first` / `_drop` 里对 `_nested` 的打桩)都得照旧有效。

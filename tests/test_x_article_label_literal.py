@@ -85,8 +85,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from kb import config
 from kb.feeds import sync
 from kb.feeds.x_article import lead_text, needs_article
-from kb.feeds.x_article_links import _ARTICLE_LINK, _first, _text_closed, _URL_RUN
-from kb.feeds.x_article_nest import _code_spans, _inert
+from kb.feeds.x_article_links import (_ARTICLE_LINK, _code_spans, _first, _inert, _text_closed,
+                                      _URL_RUN)
 from tests.test_x_article import OLD_WATER
 from tests.test_x_article_gap import FULL, answering, article_payload
 # 摆盘那两个 round helper 借 `ArticlePathFormTests` 的,但**不许把类名 import

@@ -77,8 +77,8 @@ def _modules_under_scan() -> list[Path]:
 def _parse(path: Path) -> ast.AST:
     """解析一份源码。**两条扫描共用这一处** —— 口径只有一份。
 
-    **压掉转义序列那一族警告。** `kb/feeds/x_article_links.py` 和
-    `x_article_nest.py` 里有三处非 raw 的 docstring 带着 `\\S` / `` \\` `` /
+    **压掉转义序列那一族警告。** `kb/feeds/x_article_links.py`
+    里有三处非 raw 的 docstring 带着 `\\S` / `` \\` `` /
     `\\[`,解析时各报一条。那是本任务之外的既有问题(属于 x-article 那一块),
     不在这里改;但也不该让这两条结构用例每跑一次就刷一屏跟 fcntl 毫无关系的
     警告 —— 看起来像是用例自己有毛病。
