@@ -111,10 +111,9 @@ def fetch(url: str, *, transport=None, deadline=None, collect_deadline=None) -> 
             raw = transport(download, {'Accept':'text/plain'}, **options)
             return _text(raw.body, raw.headers)
     except Gated:
-        # **关卡不是「换条路试试」能解决的,所以它必须穿透出去。** 别的失败吞成
-        # `None` 是对的(专用原文抓不到就走通用 HTML 那条路),但对方明说拦了这一
-        # 次请求时,吞掉只会让主路拿同一个站点再敲一次门、照样被拦 —— 而那两次之
-        # 间任何一次「恰好没带关卡头」都会把拒绝说明收成正文(`Gated` 的说明)。
+        # 关卡必须穿透出去:别的失败吞成 `None` 是对的(走通用 HTML 那条路),但对方明说拦了
+        # 这一次请求时,吞掉只会让主路再敲一次门,而其中一次「恰好没带关卡头」就会把拒绝
+        # 说明收成正文(见 `Gated`)。
         raise
     except (FeedError, OSError, ValueError, TypeError):
         return None
@@ -123,21 +122,15 @@ def fetch(url: str, *, transport=None, deadline=None, collect_deadline=None) -> 
 
 def enrich(source: dict, entries: list[dict], *, deadline: float,
            collect_deadline: float) -> list[dict]:
-    """采集时顺手把能直取的 Markdown 原文换上来 —— **先过来源能力那一道**。
+    """采集时顺手把能直取的 Markdown 原文换上来 —— 先过来源能力那一道。
 
-    **这是「拿 `url` 指向的那一页替换本条正文」的第三个入口**,和补抓队列
-    (`fulltext`)、浏览器采集(`kb.browser_capture`)同族,判据只有
-    `permits_link_body()` 这一份(口径见 `kb/source_types.py`)。
+    这是「拿 `url` 指向的那一页替换本条正文」的第三个入口,和补抓队列(`fulltext`)、浏览器
+    采集(`kb.browser_capture`)同族,资格判据只有 `permits_link_body()` 这一份(口径见
+    `kb/source_types.py`)。
 
-    **漏掉它的后果在生产库里实现过一次。** 原先这儿只有下面那道
-    `source['fulltext']` 早退 —— 那不是资格判据,是**分工**:开了补抓的订阅让
-    补抓阶段去取(它带重试、挂起和准入八道),这儿不抢。于是闸门方向恰好是反的:
-    简报按 `docs/decisions/digest.md` 规定 `fulltext` 必须为 0,**正好落在打开的
-    那一侧**,而它的 `url` 指向的是别人家的文章。TLDR AI 里一条指向 GitHub 仓库
-    的简讯因此被整篇 README 顶掉(9242 字,`content_kind` 由 `summary` 变
-    `content`,已导出进 vault),而同一期另外 4 条同样指向 github.com 的没被换 ——
-    差别只是那一刻 `api.github.com` 放不放行(`fetch` 把普通失败吞成 `None`),
-    所以它表现为**间歇性**。存量出路见 `scripts/feed_fulltext_recheck.py`。
+    下面那道 `source['fulltext']` 早退不是资格判据,是分工(开了补抓的订阅让补抓阶段去取),
+    不能拿它代替资格判据:简报规定 `fulltext` 必须为 0(`docs/decisions/digest.md`),而它的
+    `url` 指向别人家的文章,只靠那道早退会把简讯整篇换成对方的页面。
     """
     if not permits_link_body(source['kind']) or source.get('fulltext'):
         return entries

@@ -1,31 +1,25 @@
 #!/usr/bin/env python
 """把订阅在历史下界之前的存量条目清出去(feeds.db + vault + kb.db)。
 
-`sync._within_history` 只管**往后**:它拦的是以后抓回来的东西。可 RSS 这几个
-订阅是 2026-09-29 同一天建的,那之前已经有几个源把自己的整个存档一次交出来了
-——实测 Hugging Face Blog 503 条、最早到 2024-04-10,OpenAI News 506 条、
-HN Top 100 Blogs 499 条。这些旧文逐批翻译、逐批重新导出,每重新导出一次
-`indexed_at` 就刷新一次,于是连着十几天以「补录」的形态占满当天日报
-(2026-10-01 那份 46 条素材里补录占了 30 条)。这个脚本是那一次性的清理。
+`sync._within_history` 只拦以后抓回来的东西;订阅钉下界之前已经整份收进来的旧存档要靠
+这个脚本清(否则旧文逐批翻译、重新导出,以「补录」的形态占满当天日报)。
 
     scripts/feed_trim_history.py scan                # 只读:每个订阅会清掉多少
     scripts/feed_trim_history.py run --source 60     # 真清(先备份)
 
-另一条筛选口径 `--pending-translation`:清掉某个源**还排在翻译队列里**的条目,
-给服务已经停掉的源用 —— 内容不会再更新,译了也没人看,可它们每一轮都占着
-`translate.MAX_ITEMS` 的额度,把还活着的源挤到后面去。这一路**不钉
-`history_floor`**(筛的维度不是日期)。
+另一条筛选口径 `--pending-translation`:清掉某个源还排在翻译队列里的条目,给服务已经
+停掉的源用(它们每一轮都占着 `translate.MAX_ITEMS` 的额度)。这一路不钉
+`history_floor`(筛的维度不是日期)。
 
     scripts/feed_trim_history.py scan --pending-translation
     scripts/feed_trim_history.py run --source 52 --pending-translation --yes
 
-**清理同时会给这个订阅钉上 `history_floor`**,否则下一次同步按老样子(空下界)
-把整个存档原样再拉一遍,这一趟白做。没有旧文可清时同样要钉 —— 见 `cmd_run`。
+清理同时会给这个订阅钉上 `history_floor`,否则下一次同步把整个存档原样再拉一遍。
+没有旧文可清时同样要钉。
 
-动手整段持 `kb.maintenance.maintenance_lock()`(同步的存盘/导出和索引的整趟扫描
-写库也认这把锁),删除进度落在备份目录的 `progress.json` 里,中途失败重跑会把没做
-完的那几步续完 —— **那一趟只续,不会再开新的一轮**(`--yes` 批准的是那份计划,
-不是另一种清理;要再清一轮就重新跑一次)。
+动手整段持 `kb.maintenance.maintenance_lock()`,删除进度落在备份目录的 `progress.json`
+里,中途失败重跑会把没做完的那几步续完 —— 那一趟只续,不会再开新的一轮(`--yes` 批准的
+是那份计划;要再清一轮就重新跑一次)。
 """
 from __future__ import annotations
 
@@ -56,12 +50,9 @@ _FLOOR_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 def norm_floor(value: str, where: str = '--floor') -> str:
     """校验并规范成 `YYYY-MM-DD`;不合格的直接抛,一个字节都别动。
 
-    下界是拿来和 `published[:10]` 做**字符串**比较的(`below_floor` 与
-    `sync._within_history` 都是),而少写一个零之后字典序就不是日期序:
-    `2026-10-1` 既大于当天那篇 `2026-10-01 08:00`(本该留着),也大于
-    `2026-10-02`(第二天发的,本该收)——实测当天那篇在 feeds/vault/kb 三处
-    全被删掉,第二天的新文还被钉死的下界挡在门外(2026-10-01 审查发现)。
-    所以非法或非规范的写法在备份和任何删除**之前**就拒掉,不拿它去比较。
+    下界是拿来和 `published[:10]` 做字符串比较的(`below_floor` 与 `sync._within_history`),
+    非规范写法(`2026-10-1`)的字典序不是日期序,会错删当天的、错拦之后的。所以在备份和
+    任何删除之前就拒掉。
     """
     text = (value or '').strip()
     if not _FLOOR_RE.match(text):
@@ -76,8 +67,7 @@ def norm_floor(value: str, where: str = '--floor') -> str:
 def planned_floor(source: dict) -> str:
     """这个订阅「本该」有的历史下界 = 创建日 - HISTORY_DAYS。
 
-    已经钉过下界的就用它自己那个:两处给出不同答案的话,清掉的和以后拦掉的
-    不是同一批,库里会留下一段谁也说不清的灰色地带。
+    已经钉过下界的就用它自己那个:清掉的和以后拦掉的必须是同一批。
     """
     if source['history_floor']:
         return norm_floor(source['history_floor'][:10],
@@ -94,26 +84,15 @@ def below_floor(rows: list[sqlite3.Row], floor: str) -> list[dict]:
 def pending_translation(conn, rows: list[sqlite3.Row]) -> list[dict]:
     """还排在翻译队列里的那些 —— `--pending-translation` 用这个口径。
 
-    判据直接取 `translate.queued_sql()`,不在这里另写一遍:两处各判各的话,
-    清掉的和翻译那头还在排队的不是同一批,库里会留下一段谁也说不清的灰色地带
-    (`sync._export` 的四档统计、来源面板那三档读的都是那一份)。
-
-    用在服务已经停掉的源上:内容不会再更新,排着的那些译了也没人看,可它们
-    每一轮都占着 `MAX_ITEMS` 的额度,把还活着的源挤到后面去。
-
-    **把那段 SQL 真的拿去查,不在 Python 里照着抄一遍。** 原来是只取
-    `extra[0]`(重试上限)、再用三个 Row 字段把条件复写一遍 —— 注释里那句
-    "直接取"当时就只兑现了一半,而判据一加条件就当场漂:正文补抓那一档
-    (`fulltext.queued_sql`,它问的是"这个条目属不属于某条开了补抓的订阅")
-    在 Row 上压根没有对应字段,照抄的那一版会把**还在等正文**的条目当成
-    "排在翻译队列里"清掉,而它们一次模型调用都还没花过。查一次库就不会有
-    下一个这样的缺口。
+    判据直接拿 `translate.queued_sql()` 那段 SQL 去查库,不许在 Python 里照着复写一遍:
+    那份判据里有 Row 上没有对应字段的条件(如正文补抓那一档),复写的版本会把还在等正文
+    的条目当成排队中清掉。
     """
     from kb.feeds import translate
     cond, extra = translate.queued_sql()
     picked: set[str] = set()
     keys = [r['key'] for r in rows]
-    # SQLite 的变量上限(默认 32766)够用,但一个订阅的条目数没有上界,分批稳妥。
+    # 一个订阅的条目数没有上界,分批查(SQLite 的变量数有上限)。
     for i in range(0, len(keys), 400):
         batch = keys[i:i + 400]
         ph = ','.join('?' * len(batch))
@@ -126,13 +105,8 @@ def pending_translation(conn, rows: list[sqlite3.Row]) -> list[dict]:
 def find_source(conn, token: str) -> tuple[dict | None, str]:
     """按 id 或名字定位订阅,返回 `(订阅, 拦下的原因)`。
 
-    **纯数字一律按 id 查,不许退回名字。** 原来是 `id=? OR name=?` 再
-    `fetchone()`:一个**名字恰好叫「62」**的订阅会抢在 id=62 前面被取走 ——
-    实测 `run --source 62` 清掉的是 61 号那个名叫「62」的订阅,真正点名的 62 号
-    一个字节没动,而且是确定性的(2026-10-01 第 2 轮审查实测)。
-
-    **名字命中多条时拒绝执行、要求改用 id。** 注册表允许重名(同名不同链接是
-    正当形态),挑哪一条都可能是错的那一条,而这是不可逆删除。
+    纯数字一律按 id 查,不许退回名字(名字恰好叫「62」的订阅会抢在 id=62 前面)。
+    名字命中多条时拒绝执行、要求改用 id:注册表允许重名,而这是不可逆删除。
     """
     if token.isdigit():
         row = conn.execute('SELECT * FROM subscriptions WHERE id=?', (int(token),)).fetchone()
@@ -159,10 +133,8 @@ def _items(conn, source_id: int) -> list[sqlite3.Row]:
 def _shared_keys(conn, keys: list[str], source_id: int) -> set[str]:
     """这些条目里还被别的订阅收录着的那些(聚合源和单号源常常收同一篇)。
 
-    它们只摘掉本订阅那条归属:`feed_items` 行、vault 文件、kb.db 索引全留着,
-    否则另一边仍然列着这篇文章,点进去却读不到、搜不到,而 `exported_hash`
-    还等于 `content_hash` —— 下一次导出直接跳过,再同步也不恢复
-    (2026-10-01 审查实测)。
+    它们只摘掉本订阅那条归属,`feed_items` 行、vault 文件、kb.db 索引全留着:否则另一边
+    仍列着这篇却读不到、搜不到,而 `exported_hash` 没变,再同步也不恢复。
     """
     if not keys:
         return set()
@@ -191,11 +163,10 @@ class FavoritesAppeared(Exception):
 
 
 def _favorites(conn, paths: list[str]) -> list[str]:
-    """这些路径里被收藏的那些。**用调用方那条连接查**,不自己开一条。
+    """这些路径里被收藏的那些。用调用方那条连接查,不自己开一条。
 
-    真正的闸门是 `_apply` 里那次 —— 它跑在同一条连接的 `BEGIN IMMEDIATE`
-    里,所以「查完」到「删完」之间没有缝。自己开一条连接就做不到这件事:
-    查完即关,收藏 API 照样能在备份/删除期间提交成功(见 `_apply`)。
+    真正的闸门是 `_apply` 里那次:它跑在同一条连接的 `BEGIN IMMEDIATE` 里,「查完」到
+    「删完」之间才没有缝。
     """
     if not paths:
         return []
@@ -214,12 +185,9 @@ def _favorites_rows(conn, paths: list[str]) -> list[dict]:
 def _pipeline_busy() -> str:
     """拦下这一趟的原因;`''` = 可以动手。
 
-    管道跑在 kb-web 进程内,它的运行状态只有那个进程知道,所以问 HTTP。
-    **连接被拒 = 服务没起 = 没有管道在跑**,放行;别的毛病(超时、HTTP 错、
-    回包不是 JSON)证明不了"没人在跑",一律拦下——这是不可逆删除,问不到就
-    别猜。真正的互斥靠 `kb.maintenance.maintenance_lock()`(index 阶段也持它),
-    这里只是开工前的早一道:管道正忙时当场说清楚,而不是让人对着一个一声不响
-    等满 `KB_MAINT_LOCK_WAIT` 的终端等下去。
+    管道跑在 kb-web 进程内,运行状态只能问 HTTP。连接被拒 = 服务没起 = 没有管道在跑,
+    放行;别的毛病(超时、HTTP 错、回包不是 JSON)证明不了「没人在跑」,一律拦下。
+    真正的互斥靠 `maintenance_lock()`,这里只是早一道:管道正忙时当场说清楚。
     """
     try:
         with urllib.request.urlopen(STATUS_URL, timeout=5) as r:
@@ -235,10 +203,8 @@ def _pipeline_busy() -> str:
 
 
 # ---- 续跑日记 ----------------------------------------------------------------
-# feeds.db 那一步是先提交的,后面 unlink 或者 kb.db 清理抛异常时,重跑按 feeds
-# 查出来的待清集合已经空了 —— 命令打印「无事可做」并以 0 退出,而 md 文件、
-# documents 行和 FTS 命中都还在,没有任何一条路把这趟清理做完(2026-10-01 审查
-# 实测两种中断各一次)。所以把待删路径和已完成的阶段写在备份目录里。
+# feeds.db 那一步是先提交的:后面 unlink 或 kb.db 清理失败时,重跑按 feeds 查出来的
+# 待清集合已经空了。所以把待删路径和已完成的阶段写在备份目录里,重跑据它续完。
 
 def _plan_path(out: Path) -> Path:
     return out / 'progress.json'
@@ -272,10 +238,8 @@ def _cut_feeds(plan: dict) -> None:
     keys, source_id = plan['keys'], plan['subscription_id']
     with reg.db() as c:
         c.execute('BEGIN IMMEDIATE')
-        # 下界只属于"清历史存量"那条路。`--pending-translation` 筛的维度压根
-        # 不是日期,顺手钉一个下界就是做了没被要求的事 —— 这个源将来真要重新
-        # 启用时,那条下界会把它自己的存档永久挡在门外。老计划没有 mode 字段,
-        # 照旧走钉下界那一路。
+        # 下界只属于「清历史存量」那条路:`--pending-translation` 不钉(否则这个源重新
+        # 启用时自己的存档会被永久挡在门外)。老计划没有 mode 字段,照旧钉下界。
         if plan.get('mode') != 'pending-translation':
             c.execute('UPDATE subscriptions SET history_floor=? WHERE id=?',
                       (plan['floor'], source_id))
@@ -291,8 +255,8 @@ def _cut_feeds(plan: dict) -> None:
 def _drop_index(conn, paths: list[str]) -> int:
     """删 `documents` 行及 chunk/tag/entity/向量,收藏只解除文档关联。
 
-    连接由 `_apply` 给 —— 收藏复查和这一步必须是**同一条**连接上的同一个写
-    事务。另开一条连接去删就是跟自己抢写锁,当场自锁。
+    连接由 `_apply` 给:收藏复查和这一步必须是同一条连接上的同一个写事务(另开一条
+    连接会跟自己抢写锁)。
     """
     from kb import store
     return store.remove_documents(conn, paths)
@@ -301,19 +265,17 @@ def _drop_index(conn, paths: list[str]) -> int:
 def _apply(out: Path, plan: dict, allow_favorites: bool = False) -> None:
     """按 feeds.db → vault → kb.db 往下做;每一步幂等,做完就记一笔。
 
-    顺序要紧:先钉下界(不钉的话下一次同步把存档原样再拉一遍),再删 feeds.db
-    的行 —— 它是「要不要重新导出」的事实来源,先删它才不会留下「文件没了、
-    exported_hash 还在」那种既不重建也不存在的半状态。
+    顺序要紧:先钉下界、再删 feeds.db 的行 —— 它是「要不要重新导出」的事实来源,先删它
+    才不会留下「文件没了、exported_hash 还在」的半状态。
 
-    **删文件和删索引整段跑在 kb.db 的一个 `BEGIN IMMEDIATE` 里,收藏的最终
-    复查也在同一条连接的同一个事务里做。** `--allow-favorites` 只授权清理
-    被收藏的原文,不授权删除收藏:外键将 path 置空,引文、备注、行动卡继续保留。
-    默认仍拦截被收藏的原文,避免用户失去本地阅读入口;显式放行时另外备份收藏。
+    删文件和删索引整段跑在 kb.db 的一个 `BEGIN IMMEDIATE` 里,收藏的最终复查也在同一条
+    连接的同一个事务里。`--allow-favorites` 只授权清理被收藏的原文,不授权删除收藏:
+    外键将 path 置空,引文、备注、行动卡保留;显式放行时另外备份收藏。
     """
     if not plan.get('feeds'):
         _cut_feeds(plan)
         _mark(out, plan, 'feeds')
-        # 新模式不钉下界,就别在这里报一个没发生的改动。
+        # pending-translation 不钉下界,别报一个没发生的改动。
         print('  feeds.db 已清' + ('' if plan.get('mode') == 'pending-translation'
                                   else f",history_floor={plan['floor']}"))
     # 还有 feed_items 行指着的路径一律跳过:计划是动手之前算的,这一道是兜底。
@@ -326,8 +288,8 @@ def _apply(out: Path, plan: dict, allow_favorites: bool = False) -> None:
             conn.rollback()
             raise FavoritesAppeared(fav)
         if fav:
-            # 显式放行时也把会解除关联的那几行(备注、片段锚、状态、行动卡)存进
-            # 备份 —— 它们不在 vault 里,md 压缩包重建不出来。
+            # 显式放行时把会解除关联的那几行收藏也存进备份:它们不在 vault 里,
+            # md 压缩包重建不出来。
             (out / 'favorites.json').write_text(
                 json.dumps(_favorites_rows(conn, dead), ensure_ascii=False, indent=1),
                 encoding='utf-8')
@@ -353,14 +315,10 @@ def _apply(out: Path, plan: dict, allow_favorites: bool = False) -> None:
 
 
 def _backup(source: dict, cut: list[dict], paths: list[str], floor: str) -> Path:
-    """备份 + 这一趟的续跑记录,目录名带 id 且**原子地占一个唯一名字**。
+    """备份 + 这一趟的续跑记录,目录名带 id,并且原子地占一个唯一名字。
 
-    原来是「slug + 秒」加 `exist_ok=True`:两个同名订阅在同一秒里清理会复用
-    同一个目录,manifest / feed_items.json / md 压缩包 / `progress.json` 全被
-    后一个覆盖 —— 前一个清掉的那些内容从此既不在库里也不在备份里,它那份没做
-    完的计划也一起没了,重跑只会说「无事可做」(2026-10-01 第 2 轮审查实测)。
-    slug 截断和非字母数字归一化还会让**不同**名字撞到一起,所以唯一性不能靠
-    名字:`mkdtemp` 由内核保证这个目录是我们新建的。
+    唯一性不能靠名字 + 时间戳(同名订阅同一秒、slug 截断都会撞,后一个会覆盖前一个的
+    备份和续跑计划):用 `mkdtemp`,由内核保证这个目录是新建的。
     """
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     slug = ''.join(ch if ch.isalnum() else '-' for ch in source['name'])[:30].strip('-')
@@ -403,11 +361,8 @@ def cmd_scan(args) -> int:
                       f"；与别的订阅共享 {shared} 条(只摘归属,文件和索引留着)")
     for out, plan in _plans():
         done = '/'.join(p for p in PHASES if plan.get(p)) or '无'
-        # 续跑按计划里记着的 keys/paths 走,**不看**命令行上的筛选开关,所以这条
-        # 提示不带 `--pending-translation`/`--floor` 是对的。它原来也不带,可那时
-        # 候续完之后还会接着按这次的口径再开一轮 —— 照提示恢复就等于换个口径再
-        # 删一遍(见 `_run_locked`)。口径这一栏是给人看的:这份没做完的计划当初
-        # 是按什么筛出来的。
+        # 续跑按计划里记着的 keys/paths 走,不看命令行上的筛选开关,所以提示里不带
+        # `--pending-translation`/`--floor`。口径这一栏只是给人看这份计划当初怎么筛的。
         scope = ('翻译队列' if plan.get('mode') == 'pending-translation'
                  else f"下界 {plan.get('floor') or '—'}")
         print(f"!! 有一份没做完的清理:{out}(订阅 {plan['subscription_id']},"
@@ -418,30 +373,11 @@ def cmd_scan(args) -> int:
 
 
 def cmd_run(args) -> int:
-    # **这道检查必须排在所有副作用之前,包括续跑那一步。** 它原来在
-    # `_run_locked` 里、排在「续上没做完的那一份」后面:同一个订阅存在一份
-    # 已经备份、还没删完的计划时(备份落盘之后进程被杀或 I/O 异常,是脚本
-    # 明确支持的恢复场景),带两个开关重跑会先把那份计划**续完** —— feeds
-    # 行、vault md、`documents`、全文索引和 `history_floor` 全动了 —— 然后
-    # 才打印「不能一起用」并退 2。于是「两个开关同时给时一个字节都不动」在
-    # 这条路上压根不成立,用户看到的是一句拒绝加一篇读不到了的文章
-    # (2026-10-08 审查实测:退出码 2,而 feed 行/文件/documents/检索四处
-    # 同时归零)。原来那条回归只摆了「没有未完成计划」的局,所以全绿骗了
-    # 过去 —— 判据是**有旧计划时也不许动**,不是「提示对不对」。
-    # 取锁也算副作用:非法参数不该先去等满 `KB_MAINT_LOCK_WAIT`。
-    #
-    # **「给了 --floor 没有」要问 `is not None`,不许问真值。** argparse 本来
-    # 就把两件事分得清:没写这个开关是 `None`,写了 `--floor ""` 是空字符串。
-    # 拿真值判的话空字符串和「压根没给」长得一模一样 —— 而这两条判断都在这
-    # 上面:①互斥检查放行,于是 `--floor "" --yes --pending-translation` 这条
-    # 本该一个字节都不动的命令,把那份没做完的**日期**计划续完了(文章四处
-    # 归零、下界被钉上、退 0);②`norm_floor` 压根没被调用,于是**没有**未完成
-    # 计划时单给 `--floor "" --yes` 也不报错,而是悄悄按默认下界新建一轮清理
-    # 把旧文删掉(2026-10-08 第 3 轮审查用真 argparse + 真子进程复现,前者独立
-    # 三次一致)。空字符串不是一种顺手的写法,它是 `--floor "$CUTOFF"` 而
-    # `CUTOFF` 还没赋值这种最常见的 shell 事故 —— 而这是不可逆删除。
-    # 显式给了就必须过 `norm_floor`(`''` 不是 `YYYY-MM-DD`,它自己会拒),
-    # 显式给了就算「给了日期」(于是和 `--pending-translation` 互斥)。
+    # 互斥检查必须排在所有副作用之前,包括续跑和取锁:两个开关同时给时一个字节都不许动,
+    # 有没做完的旧计划时也一样。
+    # 「给了 --floor 没有」要问 `is not None`,不许问真值:`--floor ""`(多半是 shell 变量
+    # 没赋值)也算给了 —— 它和 `--pending-translation` 互斥,并且必须过 `norm_floor` 被拒,
+    # 而不是被当成没给、按默认下界去删。
     if args.pending_translation and args.floor is not None:
         print('--pending-translation 筛的是翻译队列,不是日期;这两个开关不能一起用。',
               file=sys.stderr)
@@ -454,10 +390,8 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
-    # 动手整段在维护锁里:同步那一侧的存盘和导出、索引那一侧的整趟扫描写库都
-    # 认这把锁。不然一轮在备份期间起跑的同步会把刚删掉的存档按旧快照原样写回来,
-    # 一轮并发的索引会把刚删掉的 documents 行按删除之前读到的内容写回来
-    # (见 `kb.maintenance`)。
+    # 动手整段在维护锁里(同步的存盘和导出、索引的整趟扫描都认这把锁):否则并发的同步 /
+    # 索引会把刚删掉的内容按旧快照写回来(见 `kb.maintenance`)。
     try:
         with maintenance_lock(on_wait=_lock_wait):
             return _run_locked(args, override)
@@ -485,27 +419,12 @@ def _run_locked(args, override: str) -> int:
                   file=sys.stderr)
         return 1
     if left:
-        # **有没做完的计划时,这一趟只续它,续完就结束。** 原来续完之后还会接着
-        # 按**这次命令行**上的筛选开关新建第二份计划再删一轮,而 `cmd_scan` 给出
-        # 的恢复提示是 `run --source N --yes`(不带任何筛选开关)—— 于是「照工具
-        # 自己的提示恢复一份 `--pending-translation` 的计划」= 续完该续的那一份,
-        # 紧接着按**默认的日期口径**又清一轮:已经译好、还读得到搜得到的旧文章
-        # 连 feeds 行、md 文件、`documents` 和全文索引一起没了,`history_floor`
-        # 也被钉上,而命令以 0 退出(2026-10-08 第 2 轮审查实测,独立复现三次;
-        # 恢复时手动补上 `--pending-translation` 则只删该删的那一篇 —— 可那个
-        # 选项压根不在提示里)。日期口径自己撞不上这件事(续跑已经把 floor 钉成
-        # 同一个值,第二份计划筛出来是空的),它是新口径**不钉下界**带出来的。
-        # 判据是**授权的范围**:`--yes` 批准的是「把那份已经备份、删了一半的计划
-        # 做完」,不是「再启动另一种清理」——一次调用只做一件事,要再清一轮就重新
-        # 跑一次(那时没有未完成计划,走的是正常的确认流程)。这样续跑压根不需要
-        # 「继承口径」或者「比对口径」:计划自带它要删的 keys 和 paths,`_apply`
-        # 认计划里的 `mode`,筛选开关只用来**建**新计划。
+        # 有没做完的计划时,这一趟只续它,续完就结束:`--yes` 批准的是那份已备份、删了
+        # 一半的计划,不是按这次命令行的开关再开一轮(恢复提示里不带筛选开关,接着开
+        # 新一轮会按默认日期口径多删)。计划自带 keys/paths/mode,筛选开关只用来建新计划。
         for out, plan in left:
-            # 续跑**不是**「接着执行上次批准的那件事」:收藏那道护栏排在新计划
-            # 的后面,续跑从旁边绕过去了 —— 失败之后用户把那篇还读得到的文章
-            # 收藏起来,重跑(没加 --allow-favorites)照样把文件、documents 和
-            # 收藏一起删掉,退出码还是 0(2026-10-01 第 2 轮审查实测)。所以按
-            # **此刻**真要删的那几篇再查一遍。
+            # 续跑也要过收藏那道护栏:按此刻真要删的那几篇再查一遍(失败之后用户可能
+            # 把其中一篇收藏了)。
             print(f'续上没做完的那一份:{out}')
             try:
                 _apply(out, plan, args.allow_favorites)
@@ -518,11 +437,10 @@ def _run_locked(args, override: str) -> int:
                 return 2
         print('续完了。这一趟只做这一件事 —— 要再清一轮(不管按哪个口径)请重新跑一次。')
         return 0
-    # 互斥检查在 `cmd_run` 里、续跑之前就做完了(理由见那里)。
+    # 互斥检查在 `cmd_run` 里、续跑之前就做完了。
     mode = 'pending-translation' if args.pending_translation else ''
     try:
-        # 新模式下这一趟跟下界无关,压根不算它:算出来只会出现在打印和计划里,
-        # 让人以为钉了一个。真正"不动它"那一下在 `_cut_feeds` 里。
+        # pending-translation 这一趟跟下界无关,不算它(真正「不动它」在 `_cut_feeds`)。
         floor = '' if mode else (override or planned_floor(source))
     except ValueError as e:
         print(e, file=sys.stderr)
@@ -539,9 +457,8 @@ def _run_locked(args, override: str) -> int:
         if source['history_floor'][:10] == floor:
             print(f"[{source['id']}] {source['name']}:下界 {floor} 之前没有条目,无事可做。")
             return 0
-        # 空集合不等于"不用钉下界":老订阅(空下界)眼下恰好没有旧文,源站
-        # 下次补发 7 月的东西照样整批收 —— 提前返回的话这一趟什么都没改变,
-        # 而命令以 0 退出,看着像做完了(2026-10-01 审查实测)。
+        # 空集合不等于「不用钉下界」:空下界的老订阅眼下没有旧文,源站以后补发旧文
+        # 照样会整批收。
         print(f"[{source['id']}] {source['name']}:下界 {floor} 之前没有条目;"
               f"把 history_floor 从「{source['history_floor'] or '空'}」钉成 {floor}。")
         if not args.yes:
@@ -558,8 +475,7 @@ def _run_locked(args, override: str) -> int:
         print(f'{len(shared)} 条还被别的订阅收录着:这边只摘掉归属,文件和索引'
               f'留给那边。确认请加 --allow-shared。', file=sys.stderr)
         return 2
-    # 早一道:动手之前就把话说清楚(省掉建备份目录)。真闸门在 `_apply` 的
-    # 写事务里 —— 这里查完到那里删完之间还有确认、备份、unlink 一整段。
+    # 早一道:动手之前就把话说清楚(省掉建备份目录)。真闸门在 `_apply` 的写事务里。
     from kb import store as _store
     _c = _store.connect()
     try:

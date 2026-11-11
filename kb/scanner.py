@@ -40,13 +40,10 @@ class Doc:
 
 _FM_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.S)
 
-# **frontmatter 的 YAML 只有这一种读法**,全仓库读 frontmatter 都过下面两处
-# (`parse_frontmatter` 和 `_doc_from_file` 那道校验)。用 libyaml 那一版:纯 Python 的
-# SafeLoader 读一遍全库(近三万篇)要 8 秒多,libyaml 1 秒;同步中心的待处理数每次
-# 要扫两遍全库,纯 Python 版加上原来一篇解析三遍,一次查询就超过 60 秒、页面永远
-# 读不到(`pipe_fresh.js` 那条「读取失败：连接超时」)。在真实库上逐篇比过,两版
-# 读出的结果一致;已知的差别只有 `键:<Tab>值` 这种写法 libyaml 读得出、纯 Python 版
-# 报错。没装 libyaml 的环境退回纯 Python 版,同一台机器上仍然只有一种读法。
+# frontmatter 的 YAML 只有这一种读法(`parse_frontmatter` 和 `_doc_from_file` 的校验都
+# 过它)。用 libyaml:纯 Python 的 SafeLoader 扫全库慢一个数量级,待处理数查询会超时;
+# 两版结果一致,已知差别只有 `键:<Tab>值` libyaml 读得出、纯 Python 版报错。没装 libyaml
+# 就退回纯 Python 版,同一台机器上仍只有一种读法。
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
@@ -82,70 +79,42 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 
 
 def file_hash(text: str) -> str:
-    """一份 md 文件的指纹 —— `documents.content_hash` 存的就是它。
-
-    口径只有这一份:索引按它判「这一篇要不要重建」(`store.doc_needs_reindex`)、
-    回写改完 frontmatter 按它刷新(`extract.refresh_content_hash`)、提取结果落库
-    前按它确认「索引已经扫过当前这份 md」(`extract._require_current_input`)。
-    各写一遍的话,三处对「索引跟上了没有」的回答会各漂各的。
-    """
+    """一份 md 文件的指纹,`documents.content_hash` 存的就是它。口径只有这一份:索引判
+    「要不要重建」(`store.doc_needs_reindex`)、回写后刷新、提取结果落库前确认「索引已经
+    扫过当前这份 md」(`extract._require_current_input`)都按它。"""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def read_md_text(full: Path) -> str:
-    """读一份 md 的文本。**解码一律 `errors="replace"`。**
-
-    版本号(下面那个 `body_version`)是按读到的文本算的,所以报版本的那几处和
-    落库前再算一次的那一处必须用同一种解码:一处严格、一处 replace 的话,只要
-    文件里有一个坏字节,两头就会算出两个版本,把一条好收藏误拒成"原文已更新"。
-    """
+    """读一份 md 的文本,解码一律 `errors="replace"`。`body_version` 按读到的文本算,报
+    版本和落库前再算的两处必须同一种解码,否则一个坏字节就让好收藏被误拒成「原文已更新」。"""
     return full.read_text(encoding="utf-8", errors="replace")
 
 
 def body_version(text: str) -> str:
-    """一份 md 的**正文**版本号(frontmatter 改了不算数)。
+    """一份 md 的正文版本号(frontmatter 改了不算数)。见 `docs/decisions/fav-snippets.md`。
 
-    口径只有这一份:`/api/doc`、图鉴条目详情、独立阅读页都按它告诉前端「你现在
-    看到的是哪一版正文」,片段收藏落库前按**盘上此刻**那一份再算一次,两个数
-    相等才落 `origin=doc`(`kb/web/favorites_api.py` 的 `_doc_version_now`)。
-    少了这个数,核对和写入之间就没有共同事实:核对读到的是旧译文、写入时盘上
-    已是新译文,收藏照旧落成 doc,点回去 0 个高亮(审查实测)。
-
-    **不用 `file_hash`**(那是整份文件、`documents.content_hash` 存的那个):
-    提取回写只动 frontmatter(补 tags、写 extracted_at),正文一个字没变 ——
-    按整份文件算的话,回写那一刻的收藏会被误拒、白退到站外原文。
-
-    和 `kb.extract_version.body_fingerprint` 算的是同一个数却各写一份:那一族
-    判「模型结论针对的输入还是不是当前这份」,这一族判「收藏绑的目标还是不是
-    用户看过的那份」—— 两个判据各自演进,不互为前提。
-
-    事故形态、实测证据和回归在 `docs/decisions/fav-snippets.md`(硬约束一节)。
+    口径只有这一份:`/api/doc`、图鉴条目详情、独立阅读页按它告诉前端「你看到的是哪一版
+    正文」,片段收藏落库前按盘上此刻那一份再算一次,相等才落 `origin=doc`。
+    不用 `file_hash`:提取回写只动 frontmatter,按整份文件算会把回写那一刻的收藏误拒。
+    和 `kb.extract_version.body_fingerprint` 是同一个数却各写一份:两个判据各自演进。
     """
     return body_version_of(parse_frontmatter(text)[1])
 
 
 def body_version_of(body: str) -> str:
-    """同一个数,但输入是**已经拆出来的正文**(frontmatter 之外那一截)。
+    """同一个数,但输入是已经拆出来的正文(frontmatter 之外那一截)。
 
-    给「文件还没写下去、却要说出它的正文版本号」那一头用:订阅条目面板摊的是
-    feeds.db 里那一行的正文,而阅读页回跳读的是导出的那一篇 md —— 两份语料分属
-    两处,想证明「屏幕上这一份就是盘上这一份」只能**按同一行内容算出那一篇 md 的
-    正文版本号**(`kb.feeds.exported.item_body_md` 就是那一截的唯一定义),再跟盘上
-    此刻那一份比。拿「响应这一刻读盘算出来的版本号」冒充是不成立的:那个数证明
-    的是刚读到的文件,不是屏幕上那份语料(审查实测:先改稿、再打开订阅/搜索,
-    旧正文带着新版本号,核对必然相等、弱档重新放行,点回去高亮改稿新写的那一节)。
+    给「文件还没写下去、却要说出它的正文版本号」那一头用:要证明订阅面板上这一份就是
+    盘上这一份,只能按同一行内容算出那篇 md 的正文版本号(`kb.feeds.exported.item_body_md`
+    是那一截的唯一定义)再跟盘上比。不许拿「响应这一刻读盘算出来的版本号」冒充。
     """
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
 
 
 def frontmatter_tags(fm: dict) -> list[str]:
-    """索引会从一份 frontmatter 里读到的 tags 列表。
-
-    抽出来是因为有第二个消费点:回写摘掉 `flag/软广` 之后,要确认「索引下次
-    读到的那一份里它真的不在了」(`kb.extract_promo.promo_tag_in_md`)。那道
-    确认必须和索引用同一份口径 —— 各写一遍的话,摘除那边按自己的理解判「摘
-    干净了」,而索引按另一套读法照旧把它读回 `doc_tags`。
-    """
+    """索引会从一份 frontmatter 里读到的 tags 列表。摘掉 `flag/软广` 之后的那道确认
+    (`kb.extract_promo.promo_tag_in_md`)也过它:必须和索引同一份口径。"""
     tags = fm.get("tags") or []
     if not isinstance(tags, list):
         tags = [str(tags)]
@@ -153,17 +122,9 @@ def frontmatter_tags(fm: dict) -> list[str]:
 
 
 def frontmatter_input(fm: dict, md_path: Path) -> tuple[str, str]:
-    """索引会从一份 frontmatter 里读到的 title / account —— 也是**模型输入**那两样。
-
-    抽出来是因为有第二个消费点:软广补判要在落库之前确认「磁盘上这一篇喂给
-    模型的那组输入,还是索引里那一份吗」(`kb.extract_promo.disk_input_indexed`)。
-    磁盘可以领先于索引(导出完成、索引还没跟上),而这两样都进 prompt —— 各写
-    一遍读法的话,那道确认按自己的理解说「一致」,索引随后按另一套读法把别的
-    值 upsert 进库,判定就固化在了一份没人判过的输入上。
-
-    `title` 的兜底是文件名:frontmatter 里没有 title 的 md 在索引里就叫这个,
-    判定看到的也是这个。
-    """
+    """索引会从一份 frontmatter 里读到的 title / account —— 也是模型输入那两样。软广补判
+    落库前的确认(`kb.extract_promo.disk_input_indexed`)也过它,必须和索引同一份读法。
+    `title` 的兜底是文件名(frontmatter 里没有 title 的 md 在索引里就叫这个)。"""
     account = str(fm.get("account") or fm.get("channel") or "").strip()
     title = str(fm.get("title") or "").strip() or md_path.stem
     return title, account
@@ -172,19 +133,11 @@ def frontmatter_input(fm: dict, md_path: Path) -> tuple[str, str]:
 def doc_from_text(text: str, md_path: Path, src: Source,
                   rel_path: str | None = None, *,
                   parsed: tuple[dict, str] | None = None) -> Doc:
-    """一份 md 文本在**索引眼里**的那篇 Doc —— upsert 进库的每一样都出自这里。
+    """一份 md 文本在索引眼里的那篇 Doc —— upsert 进库的每一样都出自这里。口径只有这一份:
+    索引和 `kb.doc_rewrite.index_projection_matches` 都过它。
 
-    从 `_doc_from_file` 原样抽出来(它现在只管读文件)。抽的理由:登记「这份
-    文件已经索引过了」那张收据要回答的是「这份文本**现在**重新索引一次,库里
-    会不会变」(`kb.doc_rewrite.index_projection_matches`)。各写一遍读法的话,
-    那道判据按自己的理解说「一致」,索引随后按另一套读法把别的值 upsert 进库,
-    收据就签在一份没人索引过的东西上 —— 而签错不可恢复。**口径只有这一份,
-    两个消费方都过它。**
-
-    `rel_path` 给了就直接用:调用方手里本来就有那个相对路径,不再算一遍。
-
-    `parsed` 是调用方已经拆好的 `parse_frontmatter(text)`(`_doc_from_file` 校验时
-    解析过一遍),给了就不再解析 —— 每篇只解析一次,扫全库的开销才不翻倍。
+    `rel_path` 给了就直接用。`parsed` 是调用方已经拆好的 `parse_frontmatter(text)`,
+    给了就不再解析(每篇只解析一次)。
     """
     fm, body = parsed if parsed is not None else parse_frontmatter(text)
 
@@ -247,12 +200,8 @@ def _doc_from_file(md_path: Path, src: Source) -> Doc:
 
 def iter_md(sources: list[Source] | None = None, *,
             report: ScanReport | None = None) -> Iterator[tuple[Source, Path]]:
-    """遍历该扫的那些 md 文件,**只给路径,不读正文**。
-
-    「哪些树要扫、树里跳过哪些子目录」只有这一份实现。拆出来是因为"枚举该扫
-    哪些文件"和"把文件读成 Document"是两件事:要枚举的人(本函数)不该为了拿
-    一个路径清单去读上万篇正文。`scan_all` 和 `vault_census` 过它。
-    """
+    """遍历该扫的那些 md 文件,只给路径,不读正文。「哪些树要扫、树里跳过哪些子目录」
+    只有这一份实现,`scan_all` 和 `vault_census` 都过它。"""
     report = report if report is not None else ScanReport()
     report.start(sources if sources is not None else config.sources(), config.vault_root())
     yield from report.iter_md()

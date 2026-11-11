@@ -10,23 +10,17 @@ DEFAULTS = {'max_video_minutes': 45,
 RANGES = {'max_video_minutes': (1, 180),
           'window_days': (1, 30), 'rank_limit': (1, 50),
           'run_seconds': (60, 3600), 'asr_threads': (1, 8)}
-#: 每轮条数和累计时长那两道预算已经拆掉(仓库主人拍板):一轮做多少只由候选榜准入名次
-#: (`rank_limit`,已入库的不占名次)和处理时间上限(`run_seconds`)决定。**键照旧要认**
-#: —— 存量设置里就有,`validate` 对不认识的键是整个抛,而它同时管读(`of`),
-#: 不认的话这一块面板连同登录态配置一起读不出来。认了就丢,不再生效。
+#: 已停用的两道预算(每轮条数、累计时长):一轮做多少只由 `rank_limit` 和 `run_seconds` 决定。
+#: 键照旧要认:存量设置里有,`validate` 对不认识的键整个抛,而它同时管读(`of`)。认了就丢。
 RETIRED = ('max_videos', 'max_minutes')
-#: 热度榜和价值榜合成一张榜之前的那两个上限。**仍然要认,一个都不许删** ——
-#: `validate` 对不认识的键是整个抛,而它同时管**读**存量设置(`of`)和保存;只认新键
-#: 的话,库里存着 `heat_limit` 的人一打开「我的订阅 → YouTube」整块面板就读不出来,
-#: 连预算和登录态配置一起没了。换算取两者里**宽**的那一个:老口径是「名次 A 以内
-#: **或** 名次 B 以内」,取大的才不缩小他原来的准入面(同 `SOURCE_ALIASES` 那条教训)。
+#: 合成一张榜之前的两个上限。仍然要认,一个都不许删(理由同 `RETIRED`)。换算取两者里宽的
+#: 那一个:老口径是「名次 A 以内或名次 B 以内」,取大的才不缩小原来的准入面。
 LEGACY_LIMITS = ('heat_limit', 'value_limit')
 
 
 def fold_legacy(values):
     """把旧的两个榜上限折成一个 `rank_limit`。显式给了新键就以新键为准。"""
-    # 越界的旧值**夹进范围、不丢掉**:丢掉会悄悄换成默认的 10(比用户原来设的宽),
-    # 而抛错会让存量设置连读都读不出来 —— 两头都比夹一下坏。
+    # 越界的旧值夹进范围、不丢掉:丢掉会悄悄换成默认值,抛错会让存量设置读不出来。
     low, high = RANGES['rank_limit']
     legacy = [min(high, max(low, values[key])) for key in LEGACY_LIMITS
               if type(values.get(key)) is int]
@@ -50,8 +44,7 @@ def validate(values):
     if not isinstance(merged['whisper_model'], str) or len(merged['whisper_model']) > 2048:
         raise ValueError('Whisper 模型路径不正确')
     merged['whisper_model'] = merged['whisper_model'].strip()
-    # 浏览器规格串自己有一份校验口径(`login.validate`),这里不另判一遍 —— 它同时管
-    # 面板保存和拼命令两处,多一份就会有一天只改了其中一处。
+    # 浏览器规格串的校验口径只有 `login.validate` 一份(它同时管面板保存和拼命令),这里不另判。
     from kb.youtube.login import validate as validate_browser
     merged['cookies_browser'] = validate_browser(merged['cookies_browser'])
     return merged
@@ -79,8 +72,7 @@ def model_path(settings):
 
 
 def tools(settings):
-    """面板上那行工具状态。**yt-dlp 按 `toolchain` 的解析顺序问**(自备优先),
-    不能只看 PATH —— 用户点过更新之后 PATH 里那份可能还是旧的、甚至压根没有。"""
+    """面板上那行工具状态。yt-dlp 按 `toolchain` 的解析顺序问(自备优先),不能只看 PATH。"""
     from kb.youtube import toolchain
     model = model_path(settings)
     return {'yt_dlp': bool(toolchain.command()), 'ffmpeg': bool(shutil.which('ffmpeg')),

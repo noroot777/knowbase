@@ -1,23 +1,19 @@
 # -*- coding: utf-8 -*-
 """不登录通道的第二件工具:X 自己的未登录页面(个人主页、单条详情页)。
 
-**不起浏览器**:没登录时 x.com 回的是服务端直出的整页 HTML(2026-11-03 实测:普通 HTTP
-请求和无 cookie 的无头 Chrome 拿到的是同一份 —— 同样的 `<article>`、同样的正文),
-所以一次 HTTP 就够,不必为它启动 Chrome。要带一个普通浏览器的 UA:带 `HeadlessChrome`
-的直接 403。
+不起浏览器:没登录时 x.com 回的是服务端直出的整页 HTML,一次 HTTP 就够。要带一个普通
+浏览器的 UA:带 `HeadlessChrome` 的直接 403。
 
-**它在这条通道里干两件事,各有射程**(选谁当主路见 `x_guest` 的模块注释):
-- 个人主页:**只露最新四五条他自己发的**(不含转推),正文是截断预览(带「显示更多」
-  按钮)。所以它只是 FxTwitter 问不到时的后路,而且多半证明不了读到了下界。
-- 单条详情页:主推文是**全文**,链接在 `title` 里给出完整地址(显示文字是缩短的)。
-  后路读到的截断预览由它补全。
+它在这条通道里干两件事(选谁当主路见 `x_guest` 的模块注释):
+- 个人主页:只露最新四五条他自己发的(不含转推),正文是截断预览(带「显示更多」按钮)。
+  所以它只是 FxTwitter 问不到时的后路,而且多半证明不了读到了下界。
+- 单条详情页:主推文是全文,链接在 `title` 里给出完整地址(显示文字是缩短的)。
 
-**这套标记跟登录后的页面完全不同**(没有 `data-testid`,时间不在 `<time>` 里而在一段
-内联脚本 `formatRelativePastTimestamp` / `formatFullTimestamp` 的参数里,脚本第一个参数
-就是那个时间链接的 id),所以浏览器通道的收集脚本一行都用不上。认不出来一律抛
-`PageError`:有 `<article>` 却一条都配不上时间,就是页面换了形状,不许当成「没有推文」。
-只有一部分配不上时,认得出来的照给,认不出来的条数一并交出去(`posts` 返回的第二项),由调用方
-记成「没读全」—— 不许拿剩下几条把它们证明掉。
+这套标记跟登录后的页面完全不同(没有 `data-testid`;时间在内联脚本
+`formatRelativePastTimestamp` / `formatFullTimestamp` 的参数里,脚本第一个参数是那个时间
+链接的 id)。认不出来一律抛 `PageError`:有 `<article>` 却一条都配不上时间就是页面换了
+形状,不许当成「没有推文」。只有一部分配不上时,认得出来的照给,认不出来的条数一并交出去
+(`posts` 返回的第二项),由调用方记成「没读全」。
 """
 
 from __future__ import annotations
@@ -38,7 +34,7 @@ UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
 _HEADERS = {'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml',
             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'}
 _STAMP = re.compile(r'__xClientTextFormatters\?\.run\(\s*"([^"]+)"\s*,\s*"format\w*Timestamp"\s*,\s*(\{.*?\})\s*\)')
-# 时间所在的那个链接。编辑过的推文,时间挂在指向 `/history` 的链接里(实测)。
+# 时间所在的那个链接。编辑过的推文,时间挂在指向 `/history` 的链接里。
 _STATUS = re.compile(r'^/([A-Za-z0-9_]{1,20})/status/(\d+)(?:/history)?$')
 _ARTICLE = re.compile(r'/(?:i|[A-Za-z0-9_]{1,20})/article/(\d+)')
 _MORE = ('显示更多', 'Show more')
@@ -104,12 +100,12 @@ def _with_card(text: str, card: str) -> str:
 
 
 def instant(value, per_second: int = 1) -> datetime | None:
-    """远端给的时间戳 → UTC 时间;**两件工具共用这一份**(FxTwitter 给秒、X 页面给毫秒)。
+    """远端给的时间戳 → UTC 时间;两件工具共用这一份(FxTwitter 给秒、X 页面给毫秒)。
 
-    认得出来的标准是**整条日期表示链都走得通**:是数(不是布尔)、有限、为正、能构造 UTC 时间,
+    认得出来的标准是整条日期表示链都走得通:是数(不是布尔)、有限、为正、能构造 UTC 时间,
     而且能换成项目时区写成入库的那个字符串(`x_guest._build` 的 `published`)。任何一步不行都是
-    `None`,那一条按认不出来算。有限性判断、单位换算也都在保护里 —— 几百位的整数是合法 JSON,
-    转浮点那一步就抛;UTC 落在 9999-12-31 下午的,换到上海时区才越界。
+    `None`,那一条按认不出来算。有限性判断、单位换算也都在保护里(几百位的整数是合法 JSON,
+    转浮点那一步就抛;UTC 落在 9999-12-31 下午的,换到上海时区才越界)。
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -125,7 +121,7 @@ def instant(value, per_second: int = 1) -> datetime | None:
 
 def _post(article: Tag, stamps: dict[str, datetime]) -> Post | None:
     own = _own(article)
-    # **身份按「带时间的那个节点」认**:脚本第一个参数就是它的 id,它自己或它外面那层链接
+    # 身份按「带时间的那个节点」认:脚本第一个参数就是它的 id,它自己或它外面那层链接
     # 指向这条推文。不按「第一条 status 链接」认 —— 那可能是引用卡片或别人的回复。
     stamp, anchor = None, None
     for node in own:

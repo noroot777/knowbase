@@ -368,7 +368,7 @@ q.addEventListener("keydown",e=>{
 
 def main():
     ap = argparse.ArgumentParser()
-    # 纯滚动窗口:近 14 天。历史文章已全量提取,无需再钳制在 EPOCH
+    # 纯滚动窗口:近 14 天,不钳制在 EPOCH
     default_since = (date.today() - timedelta(days=14)).isoformat()
     ap.add_argument("--since", default=default_since)
     ap.add_argument("--out", default=str(W.VAULT / "graph.html"))

@@ -59,7 +59,7 @@ def _split_long(para: str) -> list[str]:
 def strip_markup(text: str) -> str:
     """剥掉图片引用和 md 语法噪音,只留可检索的文字。
 
-    **「这一段有没有字」的唯一口径**:chunk 清理完是空的就不产生 chunk,所以
+    「这一段有没有字」的唯一口径:chunk 清理完是空的就不产生 chunk,所以
     「为什么一个 chunk 都没有」也只能问它(见 kb/extract.py 的 body_gap)。
     """
     text = _IMG_RE.sub("", text)

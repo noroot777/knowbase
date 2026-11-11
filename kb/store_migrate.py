@@ -1,29 +1,21 @@
 # -*- coding: utf-8 -*-
 """老库升级:收藏表的建表 DDL,以及 documents / entities / favorites 的补列与重建。
 
-**从 `kb/store.py` 搬出来的一块,职责是「老库怎么变成现在这个形状」**;
-`store.py` 只剩下建表与读写。两边各自的入口仍然只有一个:`store.connect()`
-按顺序跑这里的几个 `migrate_*`,交出去的连接一定是升过级的。
+`store.connect()` 按顺序跑这里的几个 `migrate_*`,交出去的连接一定是升过级的。
 
-这一块的硬约束在 `docs/decisions/fav-snippets.md`(收藏表)和 `promo.md`
-(documents 补列):**主干的迁移只增不减**,判据是「另一条分支不重启会不会当场
-坏」;补列的「读列集合」和 ALTER 必须待在同一把写锁里(见 `add_columns`)。
+硬约束在 `docs/decisions/fav-snippets.md`(收藏表)和 `promo.md`(documents 补列):
+主干的迁移只增不减(判据是「另一条分支不重启会不会当场坏」);补列的「读列集合」和
+ALTER 必须待在同一把写锁里(见 `add_columns`)。
 """
 
 from __future__ import annotations
 
 import sqlite3
 
-# 收藏(web UI;整篇或片段,语义是"待试备忘"而非典藏,所以带状态流转。
-# 文档从索引移除时只解除关联,收藏内容独立保留,重索引 upsert 不影响)。
-# 单独抽出来:favorites 的几次迁移都要独立重建这张表。
-#
-# **`path` 可空**(v4)。「收藏此段」原来只长在 `/doc/…` 阅读页上,片段必然对应
-# 一篇 vault 文档;现在日报正文、问答回答、还没导出的订阅条目也能选中收藏,而
-# 这三样**在 documents 里没有行**(日报写在 `daily/`,不在任何来源的 `root`
-# 底下;回答压根不是文件)。拿空串占位会被这条外键当场拒掉 —— 空串不是 NULL,
-# 外键照查。所以把非空约束去掉,由 `origin` 这一族列说明它来自哪里。
-# v5:删除文档不再级联删除收藏,由外键将 path 置 NULL。
+# 收藏(整篇或片段,语义是「待试备忘」,所以带状态流转)。文档从索引移除时只解除关联
+# (外键把 path 置 NULL),收藏内容独立保留。
+# `path` 可空:日报正文、问答回答、还没导出的订阅条目在 documents 里没有行,拿空串占位
+# 会被外键拒掉(空串不是 NULL);由 `origin` 这一族列说明它来自哪里。
 FAVORITES_TABLE = """
 CREATE TABLE IF NOT EXISTS favorites (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,11 +61,8 @@ CREATE TABLE IF NOT EXISTS favorites (
   updated_at  TEXT NOT NULL                  -- 状态/备注最后一次变动,陈旧判断基于它
 );
 """
-# **索引只由这一处管。** `connect()` 在 `migrate_favorites` 之后无条件跑一次
-# `executescript(FAVORITES_DDL)`,所以不论哪条迁移分支中间把它弄没了(索引跟着
-# `RENAME TO` 挂到临时表上、临时表一删就跟着没),连接交出去之前都会被补回来。
-# 迁移里不要再各自 DROP/CREATE 一遍:实测在重建里加那两句,单点注入去掉任何一句
-# 回归都红 0 条 —— 那是夹在两道带中间的死代码,而它的注释会让下一个人以为它顶事。
+# 索引只由这一处管:`connect()` 在 `migrate_favorites` 之后无条件跑一次
+# `executescript(FAVORITES_DDL)`,迁移中途把它弄没了也会补回来。迁移里不要再各自 DROP/CREATE。
 FAVORITES_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_favorites_path ON favorites(path)")
 FAVORITES_SNAPSHOT = """
@@ -94,8 +83,7 @@ END;
 FAVORITES_DDL = FAVORITES_TABLE + FAVORITES_INDEX + ";\n" + FAVORITES_SNAPSHOT
 _FAV_METADATA = ("origin_source", "origin_account", "origin_published", "origin_summary")
 
-# 历史版本带过来的列。重建时按**老表实际有的**那几列拼 INSERT:v2 没有
-# action_json,写死一份列名会让它在 `no such column` 上翻车。
+# 历史版本带过来的列。重建时按老表实际有的那几列拼 INSERT(v2 没有 action_json)。
 _FAV_CARRIED = ("id", "quote", "prefix", "suffix", "note", "status", "action_json",
                 "origin", "origin_ref", "origin_title", "origin_url", *_FAV_METADATA,
                 "quote_unique", "anchor_exact", "origin_msg", "doc_version",
@@ -105,14 +93,9 @@ _FAV_CARRIED = ("id", "quote", "prefix", "suffix", "note", "status", "action_jso
 def _carry_sequence(conn: sqlite3.Connection, old: str, new: str) -> None:
     """重建表时把自增高水位从 `old` 搬到 `new`,只升不降。
 
-    **重建一张 AUTOINCREMENT 表必须跟着搬这一笔。** `ALTER TABLE … RENAME TO`
-    会把 `sqlite_sequence` 那一行一起改名,但新表那行是按"插进去的最大 id"重新
-    算的 —— 编号最大的那条**已经删掉**时,新表的高水位就低于历史分配过的,于是
-    下一条新收藏**复用一个已经发出去过的编号**。后果不是编号不好看:收藏列表上
-    那几颗按钮、`favorites_api` 的 PATCH/DELETE、`favbrain` 的行动卡写回全都只
-    拿着 id —— 不复用时过期的那一页最多得到 404,复用之后同一个请求会**成功作用
-    在另一条收藏上**(审查实测:删掉最高编号那条、升级、再存一条,旧页面点删除
-    返回 204,删掉的是升级后新存的那条)。
+    重建一张 AUTOINCREMENT 表必须跟着搬这一笔:新表的高水位按「插进去的最大 id」重算,
+    编号最大的那条已经删掉时会复用发出去过的编号。收藏的 PATCH/DELETE、行动卡写回都只
+    认 id,复用之后过期页面上的请求会成功作用在另一条收藏上。
     """
     row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?",
                        (old,)).fetchone()
@@ -241,18 +224,12 @@ def migrate_entities(conn: sqlite3.Connection) -> None:
 
 def add_columns(conn: sqlite3.Connection, table: str,
                 cols: tuple[tuple[str, str], ...]) -> None:
-    """给老表补列。幂等。**缺列才取写锁,并在锁里重新读一次列集合。**
+    """给老表补列。幂等。缺列才取写锁,并在锁里重新读一次列集合。
 
-    「读列集合」和 ALTER 分在两个语句里、中间不持锁的话,两个连接同时首访同一个
-    老库会读到同一份旧列集合,后一个 ALTER 撞 `duplicate column name` —— 那一个
-    请求当场 500,而 connect() 是页面 API、提取 worker、CLI 共用的入口,于是
-    「升级后第一次并发使用」有一批操作直接报错(2026-10-09 审查实测:12 个并发
-    连接 11 个抛 `duplicate column name`)。WAL 和 SQLite 的写锁不会自动把前面
-    那句 PRAGMA 一起包进事务,所以判据必须和这次 ALTER 待在同一个写事务里 ——
-    口径同 feeds registry 那次「补列和它前面那次列集合读取要在同一把写锁里」。
+    「读列集合」和 ALTER 必须在同一个写事务里:中间不持锁的话,两个连接同时首访老库会读到
+    同一份旧列集合,后一个 ALTER 撞 `duplicate column name`(connect() 是所有入口共用的)。
 
-    常态(列都在)只花一句 PRAGMA、不取锁:connect() 每次都会跑到这里,
-    为一件一辈子只发生一次的事去抢写锁是把升级的代价摊给了每一次连接。
+    常态(列都在)只花一句 PRAGMA、不取锁:connect() 每次都会跑到这里。
     """
     def missing() -> list[tuple[str, str]]:
         have = {r["name"] for r in conn.execute(
@@ -285,10 +262,8 @@ def migrate_promo(conn: sqlite3.Connection) -> None:
                 (("promo_level", "TEXT NOT NULL DEFAULT ''"),
                  ("promo_reason", "TEXT NOT NULL DEFAULT ''"),
                  ("promo_at", "TEXT"),
-                  # 「判定落库了,但 md frontmatter 那行 flag 还没对齐」的持久化
-                  # 待办。交付分两步落在两个不同的存储上(kb.db 的事务管不着
-                  # vault 文件),第二步失败必须留下记录 —— 否则下一轮按
-                  # `promo_level` 非空把这一篇滤掉,两处永久不一致。
+                  # 「判定落库了,但 md frontmatter 那行 flag 还没对齐」的持久化待办:
+                  # 第二步(写 vault 文件)失败必须留下记录,否则两处永久不一致。
                   # 写它的口径只有一份:`kb.extract_promo.mark_promo_tag_pending`。
                  ("promo_tag_pending", "INTEGER NOT NULL DEFAULT 0")))
     conn.execute(
@@ -303,12 +278,9 @@ def migrate_fav_anchor(conn: sqlite3.Connection) -> None:
     """favorites 加回跳要用的那几列:采集时唯一性、锚点定不定得住、问答消息身份、
     正文版本。幂等。
 
-    老库 favorites 已存在,`CREATE TABLE IF NOT EXISTS` 不补列,只能 ALTER
-    (同 `migrate_promo`)。四列都可空:**老数据的空值是「没记下」,既不是 0 也
-    不是空串** —— `quote_unique` 为空时回跳不走裸引文那一档(判不准一律扣留),
-    `anchor_exact` 为空时不知道当时定不定得住、按原样放行(折成 0 会把存量收藏
-    一次性废掉),`origin_msg` 为空时问答归属只核到会话一级,`doc_version` 为空
-    时证明不了「要搜的这一篇就是采集时那一篇」,于是弱档一律不采信。
+    四列都可空:老数据的空值是「没记下」,既不是 0 也不是空串。`quote_unique` 为空时回跳
+    不走裸引文那一档;`anchor_exact` 为空时按原样放行(折成 0 会把存量收藏废掉);
+    `origin_msg` 为空时问答归属只核到会话一级;`doc_version` 为空时弱档一律不采信。
     """
     add_columns(conn, "favorites",
                 (("quote_unique", "INTEGER"), ("anchor_exact", "INTEGER"),
@@ -316,22 +288,20 @@ def migrate_fav_anchor(conn: sqlite3.Connection) -> None:
 
 
 def migrate_daily_sig(conn: sqlite3.Connection) -> None:
-    """daily_carried 加 material_sig 列。幂等(理由同 migrate_promo:老库只能 ALTER)。
+    """daily_carried 加 material_sig 列。幂等。
 
-    记的是**当初送进模型的那一份素材的指纹**(`kb.daily_gain.material_sig`)。可空:
-    **老行的空值是「没记下」,不是「和现在一样」** —— 日报面板据它判"再生成一次
-    会不会多出东西",空值那一档**一个字都答不上来,就报「不知道」**(口径只有一份,
-    在 `kb.daily_gain._will_add`:不许拿 `indexed_at` 去推,提取换掉摘要那条路根本
-    不碰它)。
+    记的是当初送进模型的那一份素材的指纹(`kb.daily_gain.material_sig`)。可空:老行的
+    空值是「没记下」,不是「和现在一样」,日报面板对它只能报「不知道」(口径在
+    `kb.daily_gain._will_add`,不许拿 `indexed_at` 去推)。
     """
     add_columns(conn, "daily_carried", (("material_sig", "TEXT"),))
 
 
 def migrate_no_body(conn: sqlite3.Connection) -> None:
-    """documents 加 no_body_hash 列。幂等(理由同 migrate_promo:老库只能 ALTER)。
+    """documents 加 no_body_hash 列。幂等。
 
-    不建索引:它只在 pending_docs 那一个查询里当过滤条件,而那个查询本来就
-    已经被 extracted_at IS NULL 收窄到几十行。
+    不建索引:它只在 pending_docs 那一个查询里当过滤条件,而那个查询已经被
+    extracted_at IS NULL 收窄过。
     """
     add_columns(conn, "documents",
                 (("no_body_hash", "TEXT NOT NULL DEFAULT ''"),))

@@ -51,8 +51,7 @@ def collect(emit, *, targets=None, since="", until="", reader=None,
             if accounts:
                 index = ArticleIndex(repo)
                 active = index.refresh(reader, progress, result["errors"].append)
-                # 改名核对:会话列表上的名字就是绿泡泡此刻显示的那个,零请求。
-                # 放在发现之后,这样新订阅的号在同一轮里就能解出归属、对上名字。
+                # 改名核对放在发现之后:新订阅的号在同一轮里就能解出归属、对上名字。
                 try:
                     refresh_display_names(repo, reader=reader)
                 except LocalReaderError as e:
@@ -106,17 +105,12 @@ def _download(repo, articles, result, progress, round_key=""):
         succeeded = excluded = False
         try:
             pacer.wait()
-            # 「这一篇是知识库哪一次业务抓取发现的」只能由仓储在**首次插入这一篇
-            # 的那个事务里**一起写掉,这里只负责把批次号递下去。队列里既有首次发现
-            # 的、也有前几天抓到、这次只是来补正文的(`has_readable_body` 那道筛放
-            # 进来的就是后者),而补正文不构成新的首次来源 —— 这一层分不出来谁是谁,
-            # 也不该分:仓储那边 `rowcount` 说了算。
+            # 这里只把批次号递下去:队列里既有首次发现的、也有只来补正文的,
+            # 谁算首次由仓储写入时的 `rowcount` 说了算,这一层不分。
             api._ingest_crawl_article(repo, owner, article, fetch_round=round_key)
             repo.commit()
-            # **按实际写入结果报,不按计划长度报。** 队列是发现阶段排好的,而发现
-            # 到这一刻之间用户完全可能在面板上按下「不再抓取」—— 写入层会拒掉这
-            # 一篇(`repository._excluded_clause`)。那时既不该记成新增(它没进库),
-            # 也不该记成失败、更不该说一句「已安排自动重试」:它不会再被抓了。
+            # 按实际写入结果报:发现之后被「不再抓取」的那一篇会被写入层拒掉,
+            # 它既不算新增也不算失败,更不许说「已安排自动重试」。
             if not repo.has_article(article["id"]):
                 excluded = True
                 result["excluded_articles"] += 1
@@ -136,12 +130,9 @@ def _download(repo, articles, result, progress, round_key=""):
             result["article_failures"].append({**item, "error": message,
                                               "reason": f"文章发现或入库失败：{exc}"})
         finally:
-            # **一篇一个事务单元,出口一定要把它收掉。** 那几句受限写入即使影响 0 行
-            # 也已经开着一个 SQLite 写事务(实测 `rowcount=0` 时 `in_transaction`
-            # 仍为 True、另一个连接当场 `database is locked`),而下一圈开头就是
-            # `pacer.wait()` 的退避和一次网络请求 —— 不收尾就等于攥着整库写锁去等
-            # 网络,用户那一刻按「不再抓取」会被堵到超时(见 `failure-drop.md`)。
-            # 异常路径尤其要走到这里:它压根没有自己的 commit。
+            # 一篇一个事务单元,出口一定要收掉:受限写入即使影响 0 行也开着写事务,
+            # 而下一圈开头是退避和网络请求 —— 不收尾就是攥着整库写锁等网络
+            # (见 `failure-drop.md`)。异常路径没有自己的 commit,全靠这里。
             if repo.conn.in_transaction:
                 repo.conn.rollback()
             result["download_done"] += 1

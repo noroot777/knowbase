@@ -12,11 +12,8 @@ LATEST_SCHEMA_VERSION = 19
 
 
 def apply_migrations(conn: sqlite3.Connection) -> None:
-    # schema_migrations 是本函数自己的记账本,不能指望调用方先建好。connection.py
-    # 那边是"旧库先补列、再跑 schema.sql",于是本函数会在 schema.sql 之前先跑一次
-    # ——而 schema.sql 才是建这张表的地方。全新数据目录、或旧 WeChatOA 库里没有
-    # 这张表时,下面第一句 SELECT 就抛 no such table,cli status/accounts/collect
-    # 全卡在仓储初始化上。
+    # schema_migrations 得自己建:connection.py 会在 schema.sql(建这张表的地方)
+    # 之前先调一次本函数,全新数据目录或旧库里还没有这张表。
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -426,9 +423,8 @@ def _migrate_to_v10(conn: sqlite3.Connection) -> None:
 def _migrate_to_v11(conn: sqlite3.Connection) -> None:
     """accounts 加"已移出订阅列表"标记。
 
-    在这之前"移除"是 PRAGMA foreign_keys=OFF 之后直接 DELETE 掉 accounts 那一行,
-    而 articles.account_name 是指向它的外键——已采集的文章于是全成了孤儿。
-    改成标记后,行还在(外键成立),列表查询按 removed=0 过滤把它藏起来。
+    移除一个有文章的号只打标记、不删行:articles.account_name 是指向它的外键,
+    列表查询按 removed=0 过滤。
     """
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'"
@@ -447,11 +443,10 @@ def _migrate_to_v11(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_to_v12(conn: sqlite3.Connection) -> None:
-    """accounts 加"微信上的当前昵称"。
+    """accounts 加"绿泡泡上的当前昵称"。
 
-    公众号会改名,而 name 是主键、还被 articles.account_name(外键)和已导出的
-    vault 目录名引用着——改它要么被外键拒绝,要么让 6000 多篇文章和磁盘上的
-    markdown 对不上。所以改名只更新这一列,name 继续当不变的档案键。
+    公众号改名只更新这一列:name 是主键,被 articles.account_name(外键)和已导出的
+    vault 目录名引用着,继续当不变的档案键。
     """
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'"
@@ -466,13 +461,7 @@ def _migrate_to_v12(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_to_v13(conn: sqlite3.Connection) -> None:
-    """accounts 加"上次核对昵称的时间"。
-
-    v12 的 display_name 只回答"当前叫什么",回答不了"这个名字什么时候核对的"。
-    补名字那条路径原来靠 display_name 空不空来决定要不要抓——补上一次之后
-    就再也不看第二眼,停更号后续再改名就永远发现不了。有了这一列才能按
-    间隔重新核对(见 runner._refresh_display_name)。
-    """
+    """accounts 加"上次核对昵称的时间":有它才能按间隔重新核对改名。"""
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'"
     ).fetchone()
@@ -484,51 +473,27 @@ def _migrate_to_v13(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_to_v14(conn: sqlite3.Connection) -> None:
-    """退役:原来在这里 `DROP TABLE article_fts`,现在什么都不做(见 v18)。
-
-    那张虚拟表在主干确实零个读取方,**真正省下来的是「每次入库都重新分词写一遍」
-    那笔开销**——而主干早就一行 fts 代码都不调了,这笔开销跟表在不在无关。
-    DROP 只多换来「把它占的页还给 freelist」,代价却是把共用这个库的另一条分支
-    打断(见 v18 的说明)。
-    """
+    """空操作(不再 DROP `article_fts`,见 v18)。"""
 
 
 def _migrate_to_v15(conn: sqlite3.Connection) -> None:
-    """退役:原来在这里 `DROP articles.cover_path`,现在什么都不做(见 v17)。
+    """空操作(不再 DROP `articles.cover_path`,见 v17)。
 
-    留着这个空壳而不是把编号抹掉:版本号是写进 `schema_migrations` 的,早就
-    有库记着"15 跑过了"。抹掉编号只会让那些库的版本号对不上任何一段代码。
+    编号不许抹掉:存量库的 `schema_migrations` 里记着 15 跑过了。
     """
 
 
 def _migrate_to_v16(conn: sqlite3.Connection) -> None:
-    """退役:原来在这里 `DROP accounts.display_checked_at`,现在什么都不做(见 v17)。"""
+    """空操作(不再 DROP `accounts.display_checked_at`,见 v17)。"""
 
 
 def _migrate_to_v17(conn: sqlite3.Connection) -> None:
-    """把 v15/v16 删掉的两列补回来 —— 这个库要能被两个分支同时打开。
+    """把 `articles.cover_path` 和 `accounts.display_checked_at` 两列补回来。
 
-    封面不再下载到本地、昵称核对不再按天节流,所以 `articles.cover_path` 和
-    `accounts.display_checked_at` 在主干上确实零个读取方,v15/v16 当时就把它们
-    DROP 了。**但这个库不只有主干在读。** 凭证采集那条通道留在 `wechat-oa`
-    分支上永久并行(见仓库 CLAUDE.md),两个分支的 setup.sh 默认链的是同一份
-    data/ —— 代码分叉了,库没有。而那个分支是冻结的:它的 `upsert_article_from_blog`
-    照旧往 `cover_path` 里写,核对改名照旧读写 `display_checked_at`。
-
-    于是实测出来的后果是:按主干跑一次(自动迁到 v16),再切回保留分支采集,
-    第一篇新文章就 `OperationalError: table articles has no column named
-    cover_path`,那条分支从此写不进任何文章 —— 而「保留」这件事就名存实亡了。
-    旧分支自己救不回来:它只认到 v13,看到 `MAX(version)=16` 什么都不跑,
-    它 schema.sql 里的 `CREATE TABLE IF NOT EXISTS` 对已存在的表也是空操作。
-
-    所以把两列加回来,并且**主干从此不在这个库上做破坏性的 schema 变更**:
-    要停用一列就停止读写它,别 DROP。两个空列的代价是几十字节,换的是另一条
-    分支还能跑。(这里原来写着「v14 删 `article_fts` 不在此列,旧分支的
-    `CREATE VIRTUAL TABLE IF NOT EXISTS` 会重建它」—— **那句话只对重启成立**,
-    见 v18。)
-
-    这一步也是已经迁到 v16 的存量库的唯一出路:列是真的被 DROP 掉了,
-    光把 v15/v16 改成空操作并不会让它们自己长回来。
+    这个库被主干和 `wechat-oa` 两个分支同时打开(见仓库 CLAUDE.md),那条分支是
+    冻结的,照旧读写这两列;缺了它就写不进任何文章,而且自己迁不回来。
+    **主干不在这个库上做破坏性的 schema 变更**:要停用一列就停止读写它,别 DROP。
+    已经迁过 v16 的存量库靠这一步把列加回来。
     """
     articles = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='articles'"
@@ -548,28 +513,14 @@ def _migrate_to_v17(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_to_v18(conn: sqlite3.Connection) -> None:
-    """把 v14 删掉的 article_fts 建回来(空表),并且以后不再删它。
+    """把 article_fts 建回来(空表),以后不再删它。
 
-    v17 把「不许 DROP COLUMN」那条立住了,却给整张表开了个口子,理由是「旧分支
-    schema.sql 里的 `CREATE VIRTUAL TABLE IF NOT EXISTS` 会重建它」。**那句话只
-    对重启成立。** `ensure_database_ready` 的缓存是进程内的:旧分支那个进程只在
-    第一次打开库时跑 schema,之后一直攥着同一个连接采集,别的进程删了表它不会
-    再跑一遍。于是实测出来的形态是——旧分支正在同步、主干在另一个进程里第一次
-    升级这个库,旧分支采下一篇时
-    `sqlite3.OperationalError: no such table: article_fts`,那一轮中途失败、
-    那个号这一批剩下的文章都不再正常入库,要关掉重开才恢复(2026-10-01 第 2 轮
-    审查复现,真走它的 `api._ingest_crawl_article`)。
+    **主干的迁移只增不减**,列和表一视同仁。判据是「另一条分支不重启会不会当场
+    挂」,不是「它重启后能不能自己长回来」:那条分支的进程只在第一次打开库时跑
+    schema,之后一直攥着同一个连接。ADD / CREATE 对在途连接安全,删东西不是。
 
-    **所以口径收成一句:主干的迁移只增不减。** 列是这样,表也是这样 —— 判据不是
-    「对方重启后能不能自己长回来」,而是「对方不重启会不会当场挂」。v15/v16/v14
-    现在都是空操作,v17/v18 只 ADD / CREATE;ADD COLUMN 对在途连接是安全的
-    (SQLite 自己会重新编译语句),删东西不是。
-
-    建出来是**空表**:主干不写它,所以 134 MB 的索引内容不会回来(那些页在 v14
-    已经还给 freelist 了);旧分支要内容自己有一条重建路径。定义照抄
-    `wechat-oa` 分支 schema.sql 里那一份 —— 列名和 tokenize 必须一字不差,
-    否则它那句 `INSERT INTO article_fts (article_id, title_tok, digest_tok,
-    body_tok)` 照样失败,而且它重启时那句 `IF NOT EXISTS` 是空操作、改不回来。
+    建出来是空表(主干不写它)。定义照抄 `wechat-oa` 分支 schema.sql 那一份,
+    列名和 tokenize 必须一字不差,否则它的 INSERT 照样失败,且它重启也改不回来。
     """
     conn.execute(
         """
@@ -587,20 +538,11 @@ def _migrate_to_v18(conn: sqlite3.Connection) -> None:
 def _migrate_to_v19(conn: sqlite3.Connection) -> None:
     """新增 article_fetch_rounds:「这一篇是知识库哪一次业务抓取头一回发现的」。
 
-    知识库那颗药丸原来只答得出「这次同步之后多了多少篇」,答不出这几篇里哪些是
-    这一次新抓到的、哪些是之前抓到、这一次才补导进来的 —— 后者在「抓取当天正文
-    没抓到、隔两天补上才导出」这条路上天天发生。那件事只有发现它的那一刻知道,
-    事后从时间窗口反猜一定会把别处同期落下的内容也算进来(仓库第 3 轮审查实测)。
+    单开一张表,不给 articles 加列:`wechat-oa` 分支的 `upsert_article_from_blog`
+    是逐列写死的,加一张它不碰的表对它零影响(口径同 v17/v18)。
 
-    **单开一张表,不给 articles 加列。** 口径同 v17/v18:这个库被主干和 wechat-oa
-    两条分支同时打开,而判据是「另一条分支不重启会不会当场坏」。ADD COLUMN 对在途
-    连接本身是安全的,但那条分支的 `upsert_article_from_blog` 是逐列写死的、还带
-    一长串 `ON CONFLICT DO UPDATE SET`,改 articles 就得把它那一侧全核对一遍;
-    加一张它压根不碰的表,它那边一个字节都不受影响。
-
-    建出来是**空表**:此前已经入库的那些文章没有这一行,于是抓取身份是「说不清」而不是
-    「不是本次」—— 它们入库时压根没有这个概念,硬回填一个值等于凭空造事实。
-    面板上那句分解自己会闭嘴(见 kb/fetch_rounds.py 的 `today`)。
+    建出来是空表,存量文章不回填:它们的抓取身份是「说不清」而不是「不是本次」,
+    硬回填等于凭空造事实(见 kb/fetch_rounds.py 的 `today`)。
     """
     conn.execute(
         """

@@ -1,22 +1,12 @@
 # -*- coding: utf-8 -*-
-"""子进程跑的那两段**全库慢活**:条目化(工具/项目拆条目)与 wiki 层同步。
+"""子进程跑的那两段全库慢活:条目化(工具/项目拆条目)与 wiki 层同步。
 
-从 `kb/pipeline_stages.py` 拆出来**只因为行数**(那边贴着单文件 700 行上限,
-CLAUDE.md 那条),整段逐符号搬过来、一个判据都没改。两段的共同点是:都起子进程、
-都是全库范围(不认来源)、都一跑几十分钟 —— 面板上那两枚「几十分钟」标记说的就是
-它们。
+两段都起子进程、都是全库范围(不认来源)、都一跑几十分钟。
 
-**依赖方向:`pipeline_stages` → 本模块**(那边在模块级 import 本模块、把这几个名字
-再导出一次,因为 `pipeline.py` / `pipeline_retry.py` 和 `tests/test_index_lock.py`
-都按旧位置取 `_run_wiki` / `_run_projects`)。所以本模块反过来只许**在函数体里**
-取它。`_lock_waiter` / `_StopWhileWaiting` 还住在那边(它们也服务 `_run_index`),
-**要它们的两个函数各自取一次** —— `except _StopWhileWaiting:` 认的是函数作用域里
-那个名字,只在其中一个函数里 import 的话另一个当场 NameError(而那一条路正是「等
-不到锁 / 等锁期间被停止」,平时走不到)。
-
-**打桩要打在本模块上。** `_run_projects` 查的是**本模块**的全局名字,
-`patch.object(pipeline_stages, '_ingest_pretagged_sources', ...)` 拦不住它
-—— 那个名字带的是绑定不是引用(同 `tests/pipeline_case.py` 里那条)。
+依赖方向:`pipeline_stages` → 本模块(那边在模块级 import 本模块并把这几个名字再导出)。
+所以本模块只许在函数体里取它。`_lock_waiter` / `_StopWhileWaiting` 住在那边(也服务
+`_run_index`),要它们的两个函数必须各自 import 一次:`except _StopWhileWaiting:` 认的是
+函数作用域里那个名字,漏一处就是只在「等锁期间被停止」那条路上才炸的 NameError。
 """
 
 from __future__ import annotations
@@ -65,8 +55,8 @@ def _run_wiki() -> None:
         detail = (f"双链化 {m1.group(1) if m1 else 0} 篇 · "
                   f"日摘要 {m2.group(1) if m2 else 0} 天 · "
                   f"综合 {m3.group(1) if m3 else 0} 实体")
-    # 图谱子步骤自己会让 wiki_daily 非零退出,但那三项摘要一重建就把它盖没了,
-    # 面板上只剩「失败: 」一句空话。图谱那几行单拎出来,附在详情后面。
+    # 图谱子步骤失败会让 wiki_daily 非零退出,但上面那三项摘要会把它盖掉:
+    # 图谱那几行单拎出来,附在详情后面。
     graph = [l.strip() for l in proc.stdout.splitlines()
              if l.startswith(("graph:", "catgraph:"))]
     bad = [l for l in graph if ": FAIL" in l]
@@ -81,17 +71,13 @@ def _run_wiki() -> None:
 
 
 def _fail_wiki(proc, bad: list[str], detail: str) -> None:
-    """wiki 阶段标红:标签(哪张图)、根因(一句话)、完整 stderr(可展开+进日志)。
+    """wiki 阶段标红:标签(哪张图)、根因(一句话)、完整 stderr(可展开+进日志),三样都得留住。
 
-    三样都得留住,少一样面板上就不够诊断(2026-09-22 第 9 轮审查发现):
-
-    - **标签单独留出来,只截错误正文**。整句一起 `[-200:]` 的话,稍长一点的
-      报错就把开头的 `graph:`/`catgraph:` 截没了,红态里连是哪张图挂的都看不出来。
-    - **摘要优先取 stderr 里最后一条真正的错误行**。多行 traceback 在 stdout
-      那边只留一句「Traceback (most recent call last):」,根因在 stderr 末行;
-      `wiki_daily:` 开头那句是它自己的汇总(只说哪张图挂了),跳过去继续往上找。
-    - **完整 stderr 进日志、也进失败明细**。子进程是 `capture_output=True` 抓的,
-      不主动写出来的话它哪儿都不会出现,用户只能手工重跑一次才能看到根因。
+    - 标签单独留出来,只截错误正文:整句一起 `[-200:]` 会把开头的 `graph:`/`catgraph:` 截没。
+    - 摘要优先取 stderr 里最后一条真正的错误行(根因在 stderr 末行);`wiki_daily:` 开头
+      那句是它自己的汇总,跳过去继续往上找。
+    - 完整 stderr 进日志、也进失败明细:子进程是 `capture_output=True` 抓的,不主动写出来
+      它哪儿都不会出现。
     """
     err = (proc.stderr or "").strip()
     lines = [x.strip() for x in err.splitlines() if x.strip()]
@@ -123,17 +109,13 @@ def _run_export_script(script: str, *argv: str, timeout_min: int):
 def _ingest_pretagged_sources() -> tuple[int, int]:
     """把条目化脚本新产出的 md 就地入库(只增不删;删除留给下轮 index 阶段)。
 
-    **整趟在维护锁里**,理由和 index 阶段逐字相同(见 `kb.maintenance`):这条
-    路也是「scan 读一份磁盘快照 → upsert → 补向量」,而 `embed_pending_chunks`
-    补的是**全库**待编码的 chunk、不限于条目来源。不取锁的话,一轮并发的存量
-    清理删掉的那些 chunk 会被这里按旧快照插回 `chunk_vec` —— 那张虚表没有外键
-    级联,孤儿行谁也不会再来收,还照样占着语义检索的候选名额:清理之后仍然留着
-    的文章从此召不回来,重跑索引也不恢复(2026-10-01 审查实测 151 行孤儿向量、
-    语义检索返回空)。「只增不删」防不住这件事 —— 要删的是另一个进程。
+    整趟在维护锁里,理由同 index 阶段(见 `kb.maintenance`):`embed_pending_chunks` 补的是
+    全库待编码的 chunk,不取锁的话并发清理删掉的 chunk 会被按旧快照插回 `chunk_vec`。
+    那张虚表没有外键级联,孤儿行占着语义检索的候选名额,没人再收。
     """
     from kb.maintenance import maintenance_lock
 
-    # 延迟 import:**方向单向**,理由在模块头(那两个名字还服务 `_run_index`)。
+    # 延迟 import:方向单向,理由在模块头。
     from kb.pipeline_stages import _StopWhileWaiting, _lock_waiter
 
     waited, on_poll, on_wait = _lock_waiter("projects")

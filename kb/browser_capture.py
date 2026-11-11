@@ -1,8 +1,8 @@
-"""浏览器补抓的准入判据 —— **「这一次写不写得了」只有这一份**。
+"""浏览器补抓的准入判据 —— 「这一次写不写得了」只有这一份。
 
-硬约束、事故形态与回归清单在 `docs/decisions/browser-capture.md`;**改这里的
-`_admit_*` 或 `browser_capture_url.page_url` 之前先读那一份**。扩展侧(`kb/static/browser-extension/`)
-不许再自己判网址、正文长度或条目版本:它只负责展示,判据一律问 `precheck`,
+硬约束见 `docs/decisions/browser-capture.md`;改这里的 `_admit_*` 或
+`browser_capture_url.page_url` 之前先读。扩展侧(`kb/static/browser-extension/`)
+**不许**自己判网址、正文长度或条目版本:它只负责展示,判据一律问 `precheck`,
 `precheck` 和 `save` 调的是同一组 `_admit_*`。
 """
 
@@ -17,21 +17,15 @@ import time
 
 from kb.feeds import fulltext, grab_page, readable, registry as reg
 from kb.source_types import link_body_refusal, link_body_sql, permits_link_body
-#: 网址那两件事(规范形、这一页在库里可能长什么样)住在 `browser_capture_url` ——
-#: 纯函数、不碰库,分出去是因为本文件撞了 700 行那条上限(CLAUDE.md)。
-#: **原样再导出一次,判据还是一份**:调用方照旧写 `capture.page_url(...)`。
+#: 网址的规范形与别名住在 `browser_capture_url`,这里原样再导出(`capture.page_url`)。
 from kb.browser_capture_alike import alike as _alike
 from kb.browser_capture_url import _page_aliases, page_url
 
 TTL = 900
 MAX_BODY = 200_000
 METHODS = ('article', 'selection')
-#: 内存里最多同时留几个等待中的请求。**撞上它的那一下不拒人**:同一篇文章只会有
-#: 一个等待中的请求(`create` 自己把旧的顶掉),所以撞到这个数意味着另外 99 篇各占
-#: 一个,而取消的出口只开在**各自那篇文章的采集抽屉**里 —— 拒了就得让人逐条去翻。
-#: 这里改成顶掉**最老的那个**(它也最接近过期):等待中的请求手上没有任何产物,
-#: 代价只是那一篇要重新点一次「发起浏览器采集」,而扩展那边收到的话正是
-#: 「被新的采集请求替代」。
+#: 内存里最多同时留几个等待中的请求。撞上它不拒人,顶掉最老的那个:等待中的请求
+#: 手上没有产物,代价只是那一篇重新点一次;拒了就得让人逐篇去采集抽屉里取消。
 MAX_PENDING = 100
 _lock = threading.RLock()
 _intents: dict[str, dict] = {}
@@ -41,8 +35,8 @@ _OTHER_PAGE = '当前页面与指定文章网址不同。采集抽屉里已标�
 
 
 def pairing_key() -> str:
-    # 扩展的每个请求都过它鉴权:已经有了就**只读**。普通 `reg.db()` 开库要先过一下写锁(建表、迁移),
-    # 同步正写库时光验一下密钥就要等满 30 秒,人工补 X 长文那 10 秒的承诺在鉴权这一步就破了。
+    # 扩展的每个请求都过它鉴权:已经有了就只读。`reg.db()` 开库要先过一下写锁,
+    # 同步正写库时光验密钥就要等到写锁超时。
     if reg.db_path().exists():
         try:
             with reg.read_db() as conn:
@@ -73,9 +67,8 @@ def _checked_target(item: dict | None) -> dict:
     if not item or item['capture_excluded']:
         raise LookupError('条目不存在或已不再收录')
     if not permits_link_body(item['kind']):
-        # 这条路也有一个**绕过界面**的入口:人手敲 `/browser-capture?item=<key>`。
-        # 所以这句拒绝要把「为什么」一起说完,和「问题与待办」里那两颗灰按钮旁边
-        # 那行字同源(`source_types.link_body_refusal`,判据仍只有上面这一句)。
+        # 人手敲 `/browser-capture?item=<key>` 能绕过界面走到这里,所以拒绝要把原因
+        # 一起说完(`source_types.link_body_refusal`,判据仍只有上面这一句)。
         raise ValueError('此来源的正文不允许被原文链接中的页面替换，不能从浏览器采集'
                          + (f'：{link_body_refusal(item["kind"])}'
                             if link_body_refusal(item['kind']) else ''))
@@ -116,26 +109,13 @@ def _receipt(item: dict, digest: str, provenance: dict, characters: int) -> dict
 
 
 def _same_life(item: dict, row) -> bool:
-    """这张回执记的是不是**这一世**的这篇文章。
+    """这张回执记的是不是这一世的这篇文章(`item_key` 按网址算,删掉重收后 key 不变)。
 
-    `item_key` 按网址算:存量清理删掉一条、下一轮又从同一个链接收回来,key 一个字
-    都没变,而库里那是另一行、另一份正文。两条判据各补对方的洞:`fetched_at` 只在
-    INSERT 时写(`put_items` 撞 key 是 DO NOTHING,换内容的几个写入方一个都不碰它),
-    是一世的身份;`content_rev` 在一行的生命里**只增**(见 `kb/feeds/schema.py`
-    的 `_ADDED_COLUMNS`),新插进来的那一行从 0 起 —— 同一秒里删掉又收回来时
-    `fetched_at` 会撞上(它只记到秒),这一下由倒退的 `content_rev` 认出来。
+    两条判据互补:`fetched_at` 只在 INSERT 时写,是一世的身份(只记到秒);`content_rev`
+    在一行的生命里只增、新行从 0 起,同一秒里删掉重收由倒退的代次认出来。剩一个认不出
+    的角要 `feed_items.life` 才关得掉(见 `docs/decisions/intake-diagnostics.md`)。
 
-    **这两道组合有一个认不出来的角**:上一世的代次本来就是 0、又恰好在同一秒里被
-    删掉重收时,两道一起判反。那个角由 `feed_items.life`(不可复用的生命周期标识,
-    见 `kb/feeds/schema.py`)彻底关掉,搁置那一族判据已经换成它
-    (`kb.intake_diag.shelf.live_sql`)。**这条回执链还没换过来** —— 它的审计表上
-    没有那一列,换过去要连带改这一族的回归;记在
-    `docs/decisions/intake-diagnostics.md` 的「还没做的」里。两边方向一致:认不出
-    来一律当「没有回执 / 没有搁置」,不会把一个针对别的内容做过的决定搬到新内容上。
-
-    认不出来就当**「没有回执」,不是「正文被改过」**:后者会在那篇文章的采集抽屉里
-    常驻一句假红字,还连带藏掉回执区、禁掉继续处理那颗按钮,而重抓一次也去不掉
-    (那一行审计记的是上一世,怎么比都不等)。
+    认不出来一律当「没有回执」,不是「正文被改过」:后者是一句重抓也去不掉的假红字。
     """
     return (bool(row['item_fetched_at']) and item['fetched_at'] == row['item_fetched_at']
             and item['content_rev'] >= row['content_rev'])
@@ -168,9 +148,8 @@ def item_state(key: str) -> dict:
             if intent['key'] == key and _refresh_status(intent, item):
                 waiting.append(view(intent))
         with reg.db() as conn:
-            # 取这个 key 最后那一张回执就行,**不在这里再判一次是哪一世**:
-            # 判据只有 `_same_life` 一份,`saved` 认不出来时回 None,那正是
-            # 「这篇文章没有回执」。
+            # 取这个 key 最后那一张回执就行,不在这里再判是哪一世:判据只有
+            # `_same_life` 一份,`saved` 认不出来时回 None。
             row = conn.execute('SELECT id FROM browser_capture_audit WHERE item_key=? '
                                'ORDER BY rowid DESC LIMIT 1', (key,)).fetchone()
         receipt, error = None, ''
@@ -183,12 +162,8 @@ def item_state(key: str) -> dict:
 
 
 def grab_owing(stored_url: str) -> str:
-    """这一条还欠后半条链的哪一步 —— 一句人话,走完了是空串。
-
-    **只是转手**:`grab_store.known` 问的是导出过没有、vault 里那一篇还在不在、
-    当前那一份进没进索引,`owing` 把它们变成一句话。按**库里那一行自己的 url**
-    问(不是浏览器那个地址),所以这一问和上面按别名找到的那一行永远是同一条。
-    """
+    """这一条还欠后半条链的哪一步(一句人话,走完了是空串);只是转手 `grab_store.owing`。
+    按库里那一行自己的 url 问,不按浏览器那个地址。"""
     try:
         from kb.feeds.grab_store import known, owing
         seen = known(stored_url)
@@ -197,50 +172,22 @@ def grab_owing(stored_url: str) -> str:
     return owing(seen) if seen else ''
 
 
-#: **「这一条的正文还欠着」** —— 三档正文待办(`body_queued` / `body_held` /
-#: `body_exhausted`)的共同前缀,不是第四份口径:资格那一半原样转
-#: `fulltext._eligible()`,另一半就是「还没抓到过」。
-#:
-#: 刻意**不带** `shelf`(人点过暂缓):那一道管的是「面板上还列不列它」,而此刻
-#: 人正站在那篇文章上点扩展 —— 他自己就是那个决定。
+#: 「这一条的正文还欠着」:`fulltext._eligible()` 的资格 + 「还没抓到过」,不是另一份口径。
+#: 刻意不带 `shelf`(人点过暂缓):人正站在那篇文章上点扩展,他自己就是那个决定。
 _OWED = f"({fulltext._eligible()} AND fulltext_at='')"
 
 
 def here(url: str, intent_id: str = '', title: str = '') -> dict:
-    """人**正站在哪一页** → 这一页此刻能做什么。一问一答。
+    """人正站在哪一页 → 这一页此刻能做什么。一问一答(形态见决策文档的硬约束一节)。
 
-    **这条路存在的理由是把决定搬到人所在的地方。** 「这一页是哪一条、写不写得了」
-    扩展站在那一页上本来就问得出来 —— 地址栏里那一行就是答案,而原先那个下拉框是
-    让人把服务端已经知道的事再答一遍(退场前那七步见决策文档)。
-
-    **待办没有被取消,它退到了幕后**:`situation='fill'` 时这里自己 `create` 一个
-    (扩展拿到的是它的 `id`),于是 `precheck` / `save` 那一整套准入、CAS、回执与
-    审计一个字都不用改 —— 新增的只有「谁来建待办」。`create` 本身幂等:同一
-    (条目, 页面)上已有 pending 就复用它和它的有效期,所以反复开扩展不会堆出一串。
-
-    **只在正文还欠着的时候自动建**(`_OWED`)。正文已经齐了的那一条照旧要人在采集
-    抽屉里明确说一句「重新采集正文」—— 那是另一件事(「我手上这份是错的」),它自带
-    警示和回执,不该和「把缺的那份补上」挤成同一颗按钮。
-
-    **但人明确发起过的那一个要先兑现,排在库里那一行前面。** 「这一页是哪一条」
-    有两个答案源:`feed_items.url`,和人自己指过的最终网址。只问前者的话,
-    「发起浏览器采集」「改用这一页的地址」「重新采集正文」这三条路发出的待办在
-    扩展那一侧**一次都不会被认到** —— 而它们存在的全部理由恰恰是「这一页的地址
-    和库里那一行不一样」或者「正文已经齐了、但我手上这份是错的」。两种实测形态见
-    `docs/decisions/browser-capture.md` 的硬约束一节。
-
-    **人点过「这一页就是这一篇」的话,那一下就是答案,不许再按别的规则重判一次 ——
-    一路管到这一次操作做完为止**(`saved`:那张回执就是答案,见下面那一段)。
-    `intent_id` 就是那一下的身份(`/here/adopt` 把待办交回扩展,扩展带着它再问)。
-    **选不出来就不代选**(`undecided`,不带 `intent`,扩展于是一颗采集按钮都不给):
-    同一页上不止一个条目在等而人没点过,或者他点的那个已经失效。
-    准入那几道门证明的是「这一条写得了」,**证明不了「人刚才选的就是这一条」**。
-    丢掉身份、或者按创建时间代选的实测后果(正文写进另一篇、不可恢复)见
-    `docs/decisions/browser-capture.md`。
-
-    `elsewhere` 交回的是**除这一答用掉的那个之外、还等着的所有待办**(指着别页的,
-    和同一页上没被选中的)。这一项是承重的 —— 按语言跳转的站点只凭「这一页不在库
-    里」就请人收录会多出一行同一篇,而 `undecided` 全靠它把候选交出去;见决策文档。
+    - `fill`:这里自己 `_create` 一个待办(幂等),扩展拿它的 `id` 照旧走 `precheck` /
+      `save`。只在正文还欠着时自动建(`_OWED`);正文齐了的要人明确说「重新采集正文」。
+    - 人明确发起过的待办先兑现,排在按 `feed_items.url` 查库前面(它指的地址本来就可能
+      和库里那一行不一样)。
+    - `intent_id` 是人点过「这一页就是这一篇」的身份:它就是答案,不许按别的规则重判。
+      选不出来就不代选(`undecided`,不带 `intent`)—— 准入只证明「这一条写得了」,证明
+      不了「人选的就是这一条」,代选的后果是正文写进另一篇、不可恢复。
+    - `elsewhere` 交回除这一答用掉的那个之外、还等着的所有待办(`undecided` 靠它交候选)。
     """
     page = page_url(url)
     columns = ('SELECT feed_items.*, EXISTS (SELECT 1 FROM feed_item_exclusions'
@@ -248,25 +195,21 @@ def here(url: str, intent_id: str = '', title: str = '') -> dict:
                f' {_OWED} AS owed FROM feed_items')
     with _lock:
         _prune()
-        # 指着**这一页**、而且还写得进去的那些待办。挑待办只许走 `_pending()`
-        # (「兑现不等于放行」,见决策文档)。
+        # 指着这一页、而且还写得进去的那些待办。挑待办只许走 `_pending()`。
         bound = sorted((one for one in _pending() if one['page_url'] == page),
                        key=lambda one: one['created_at'])
 
         def answered(situation: str, detail: str, item: dict | None = None,
                      intent: dict | None = None, alike: list | None = None) -> dict:
-            # **`elsewhere` 一律在最后算**(下面那个 `_create` 会把同一条目上指着
-            # 别处的旧待办标成 `superseded`,先算就把刚作废的那个摆出来了),而且
-            # **排掉的只有这一答用的那一个** —— 同一页上另一个条目的待办必须摆出
-            # 来,`undecided` 那一档正是靠它把候选交出去的。
+            # `elsewhere` 一律在最后算(下面的 `_create` 会把同一条目上指着别处的旧
+            # 待办标成 `superseded`),而且只排掉这一答用的那一个。
             return dict(ok=True, page_url=page, situation=situation, detail=detail,
                         item=public(item) if item else None, intent=intent, alike=alike or [],
                         elsewhere=[other for other in _pending()
                                    if other['id'] != (intent['id'] if intent else None)])
 
-        # **这一次操作已经写进去了:那张回执就是答案**,不许回到按网址、按「还剩哪
-        # 几个待办」重判(实测后果见决策文档)。`saved()` 读审计表,所以服务重启、
-        # 上传那一答在路上丢了,带着同一个身份再问照旧认得。
+        # 这一次操作已经写进去了:那张回执就是答案,不许回到按网址、按剩余待办重判。
+        # `saved()` 读审计表,服务重启后带着同一个身份再问照旧认得。
         try:
             done = saved(intent_id) if intent_id else None
         except ValueError as changed:
@@ -274,20 +217,9 @@ def here(url: str, intent_id: str = '', title: str = '') -> dict:
         except LookupError:
             done = None     # 条目这期间被删了,下面「兑现不了就不代选」接住
         if done and done['page_url'] == page:
-            # **「上一次写成功了」证明不了「这一篇此刻没有更晚的欠账」。** 回执只是历史:
-            # 同一条目上又有一个待办在等着(人在采集抽屉里点过「重新采集正文」),这一答
-            # 照旧说 `saved` 就等于替这一页签下「没事了」—— 而扩展那颗「关掉这一页」认
-            # 的正是这一答(`SETTLED` 白名单)。**实测后果**:上一次那次成功把一页正等着
-            # 被重采的原文关掉(后端查:新请求仍 `pending`、回执为空,只有旧那张回执)。
-            #
-            # **判据按条目问,不按页问。** 一个条目同时只挂一个待办(`_create` 把其余的
-            # 顶成 `superseded`),而这一次保存已经把它自己那个用掉了 —— 所以「它名下还
-            # 挂着一个 pending」就等于「那一个比这张回执晚」,不必另存一个代次。反过来
-            # 钉一边:**别的条目在等这一页照旧答 `saved`**(那是他没做过的事,不是他刚
-            # 做完的那一项又回到未完成)。
-            #
-            # **不代选、也不自动执行那个新待办**(同「兑现不等于放行」):把它作为候选交
-            # 出去、由人点一下,回执照旧作为历史成功留在这句话里。
+            # 回执只是历史:同一条目上又有待办在等时不许答 `saved`(扩展「关掉这一页」认
+            # 这一答)。按条目问 —— 一个条目同时只挂一个待办,它名下还有 pending 就是比
+            # 回执晚的那个;别的条目在等这一页照旧答 `saved`。新待办不代选、不自动执行。
             again = any(one['key'] == done['key'] for one in _pending())
             if not again:
                 return answered('saved',
@@ -296,13 +228,12 @@ def here(url: str, intent_id: str = '', title: str = '') -> dict:
                             '这一次采集已经写进这一条了，但这一篇又有一次采集在等着。'
                             '下面点一下它再采一遍，或者回采集抽屉里取消那一次。', done)
 
-        # 人点过的那一下优先,而且是**唯一**的依据。
+        # 人点过的那一下优先,而且是唯一的依据。
         picked = next((one for one in bound if one['id'] == intent_id), None) if intent_id else None
         if not picked:
-            # **带了显式身份、却兑现不了 —— 一律不代选。** 判据不许挂在「这一页还剩
-            # 几个待办」上:一个不剩时下面那条按网址查找会命中另一篇、再给它新建一个
-            # 合法待办,而 precheck/CAS/upload 验的只是「这个新待办写得了」,没有一道
-            # 在验「它还是人刚才选的那一篇」。形态见 docs/decisions/browser-capture.md。
+            # 带了显式身份却兑现不了,一律不代选。判据不许挂在「这一页还剩几个待办」
+            # 上:一个不剩时下面按网址查找会命中另一篇、再给它建一个合法待办,而后面
+            # 没有一道在验「它还是人刚才选的那一篇」。
             undecided = bool(intent_id) or len({one['key'] for one in bound}) > 1
             if undecided:
                 return answered('undecided',
@@ -322,9 +253,8 @@ def here(url: str, intent_id: str = '', title: str = '') -> dict:
                 slots = ','.join('?' for name in aliases)
                 row = conn.execute(columns + f' WHERE url IN ({slots})'
                                    ' ORDER BY rowid LIMIT 1', aliases).fetchone()
-                # 按网址问不到时,「真不在库里」和「库里在等正文、只是地址变了」要分开说:
-                # 后者按「采集」走就把同一篇收成第二行(`browser_capture_alike` 的 docstring)。
-                # **只交候选,situation 照旧 `absent`**,认领要人点 `adopt`。
+                # 问不到时「真不在库里」和「在等正文、只是地址变了」要分开说,否则同一篇
+                # 会收成第二行。只交候选,situation 照旧 `absent`,认领要人点 `adopt`。
                 if not row:
                     alike = _alike(conn, page, title, _OWED, _checked_target)
         item = dict(row) if row else None
@@ -339,32 +269,15 @@ def here(url: str, intent_id: str = '', title: str = '') -> dict:
         except (LookupError, ValueError) as why:
             return answered('refused', str(why), item)
         if picked:
-            # 人明确发起过:照它答,**不再按「正文欠不欠」重判一次**。正文已经齐了
-            # 的那一条正是「重新采集正文」会走到的形态,按 owed 降级成「齐了,没有
-            # 可做的事」就把那条出路堵死了。准入一道没少:这个待办要能走到这里,
-            # 上面 `_pending()` 的 `writable` 已经过了来源、排除和 CAS。
+            # 人明确发起过:照它答,不按「正文欠不欠」重判(正文齐了正是「重新采集正文」
+            # 的形态)。准入没少:`_pending()` 的 `writable` 已经过了来源、排除和 CAS。
             return answered('fill', '知识库里有这一条，但正文还缺着。' if item['owed']
                             else '你为这一条发起过重新采集，这一页就是它指的那一篇。',
                             item, picked)
         if not item['owed']:
-            # 「在 `feed_items` 里有这一行」和「知识库里搜得到它」是两件事:导出、
-            # 索引那半条链占不到管道、或者在保存之后服务重启,都会留下一条「在库
-            # 里但搜不到」。那句话**只有 `grab_store.owing` 一份口径**(它自己的
-            # docstring 记着为什么),这里转手,不另编 —— 各写一遍的话其中一处
-            # 迟早把「文件不见了」说成「还在排队」。
-            #
-            # **欠着的时候不许说「已经在知识库里」**:原话是「这一条已经在知识库
-            # 里,正文也齐了。不过还没写成 vault 里那一篇。」—— 前半句说它在,后
-            # 半句说它还没写进去,人看完不知道到底在不在。欠账那一档改说「收过
-            # 了」,把「在不在知识库里」这句断语让给走完的那一档。
-            #
-            # **欠账那一句里也不许先断言「正文也齐了」**:`grab_owing` 排在最前面
-            # 的那一档正是「收下的那一份看不出是正文」(内容本身不合格,`content_ok`
-            # 为假),而这里的 `item['owed']` 问的是另一件事 —— 有没有订阅在等这一篇
-            # 的全文。两个判据各有射程,所以「不欠全文」和「正文齐了」不是同一句话:
-            # 固定前缀拼上去就成了「正文也齐了,只是收下的那一份看不出是正文」,自己
-            # 跟自己打架(历史坏正文那一档实测如此)。欠哪一步由 `grab_owing` 一处
-            # 说,这里一个字都不替它断言。
+            # 欠后半条链哪一步只有 `grab_store.owing` 一份口径,这里转手、不另编。
+            # 欠着时不许说「已经在知识库里」,也不许先断言「正文也齐了」:
+            # `item['owed']` 问的是有没有订阅在等全文,不是收下的那一份合不合格。
             owed = grab_owing(item['url'])
             return answered('complete',
                             f'这一条收过了，只是{owed}。' if owed
@@ -386,13 +299,9 @@ def create(key: str, expected_url: str) -> dict:
 
 
 def _create(item: dict, expected: str) -> dict:
-    """建(或复用)一个待办。**调用方必须持 `_lock`,且 `item` 已过 `_checked_target`。**
-
-    拆出来是因为有两个发起方:补抓页上那颗「发起浏览器采集」(`create`,从 key 查
-    条目),和扩展站在文章上那一问(`here`,它手上已经有那一行、也已经检过)。
-    **各写一遍的话复用、顶替、额度那三段就有两份** —— 而那三段决定的是「同一篇
-    文章会不会同时挂着两个待办」。
-    """
+    """建(或复用)一个待办。调用方必须持 `_lock`,且 `item` 已过 `_checked_target`。
+    `create` 和 `here` 共用这一份:复用、顶替、额度这三段不许各写一遍(否则同一篇文章
+    会同时挂着两个待办)。"""
     _prune()
     for intent in _intents.values():
         if intent['key'] != item['key'] or intent['status'] != 'pending':
@@ -437,14 +346,9 @@ def pending() -> list[dict]:
 
 
 def _pending() -> list[dict]:
-    """还等着的待办。**调用方必须持 `_lock`,且已 `_prune()`。**
-
-    拆出来是因为 `here()` 也要这一份:它要回答「有没有待办指着另一个地址」,
-    而那必须是**还写得进去的**那些 —— `_refresh_status` 这一道不能漏(条目在这
-    期间被同步改过、被排除、被删掉的,照旧要当「没有待办」看)。自己再过一遍
-    `_intents` 就是第二份口径,漏掉那一道的后果是把一个已经作废的待办摆在人
-    眼前、请他「改用这一页的地址」,而点下去只会被拒。
-    """
+    """还等着、而且还写得进去的待办。调用方必须持 `_lock`,且已 `_prune()`。
+    `_refresh_status` 这一道不能漏(条目被改过、被排除、被删掉的要当「没有待办」);
+    要这份清单的都走这里,不自己过一遍 `_intents`。"""
     waiting = [intent for intent in _intents.values() if intent['status'] == 'pending']
     if not waiting:
         return []
@@ -463,16 +367,9 @@ def cancel(identity: str) -> dict:
         return view(_intents[identity])
 
 
-#: **换掉一条的正文时要一起复位的那几列 —— 两个入口共用这一份。**
-#:
-#: 两个入口:扩展在那篇文章的标签上采回来的(`save`),和人在「问题与待办」里直接
-#: 粘贴的(`save_pasted`,`kb.intake_diag`)。**不许各抄一份** —— 漏掉哪一列的后果
-#: 都是旧结论赖在新正文身上:漏 `title_zh`/`body_zh`/`translated_at` 是新正文配
-#: 旧译文(而译文是这条链上最贵的一步),漏 `fulltext_hold` 是正文已经补上了、
-#: 待办还挂着,漏 `extract_stale` 是知识库里那份旧提取结果不作废。
-#:
-#: 绑定的六个值按顺序是:正文、正文指纹、语言、补抓时刻、来源说明、以及
-#: 调用方自己的 WHERE 参数。
+#: 换掉一条的正文时要一起复位的那几列,`save` 和 `save_pasted` 共用,不许各抄:漏哪一列
+#: 都是旧结论(译文、`fulltext_hold`、提取结果)赖在新正文身上。绑定的六个值依次是:
+#: 正文、正文指纹、语言、补抓时刻、来源说明、调用方自己的 WHERE 参数。
 _REPLACE_BODY = """body=?,content_kind='content',
  content_hash=?,content_rev=content_rev+1,lang=?,fulltext_at=?,
  fulltext_error='',fulltext_hold='',extract_stale=1,body_provenance=?,
@@ -480,13 +377,8 @@ _REPLACE_BODY = """body=?,content_kind='content',
 
 
 def _admit_body(body: str) -> tuple[str, str]:
-    """正文**够不够** —— 唯一判据,返回规整过的正文和它的摘要。
-
-    门槛是 `grab_page.body_confirmed`(按**行**去重之后的字数,见
-    `readable.substance`)。扩展侧一度自己数原始长度:复读的登录提示页在那边
-    1367 字过线、这边去重只剩 260 字,于是人把整页读完才被拒。
-    **不许在扩展里再数一遍**。
-    """
+    """正文够不够 —— 唯一判据,返回规整过的正文和它的摘要。门槛是
+    `grab_page.body_confirmed`(按行去重之后的字数),**不许在扩展里再数一遍**。"""
     body = body.replace('\r\n', '\n').replace('\r', '\n').strip()
     if len(body) > MAX_BODY or not grab_page.body_confirmed(body):
         raise ValueError(f'正文不足 {readable.MIN_CHARS} 个不重复字符，或超过 '
@@ -495,10 +387,8 @@ def _admit_body(body: str) -> tuple[str, str]:
 
 
 def _admit_page(identity: str, captured_url: str, method: str) -> dict:
-    """这一页**写不写得了** —— 请求在不在、来源允不允许、是不是指定的那一页。
-
-    调用方必须持 `_lock`。`precheck` 和 `save` 走的是同一份;扩展**一处都不判**。
-    """
+    """这一页写不写得了:请求在不在、来源允不允许、是不是指定的那一页。
+    调用方必须持 `_lock`;`precheck` 和 `save` 走同一份,扩展一处都不判。"""
     state = get(identity)
     if method not in METHODS:
         raise ValueError('未知的采集方式')
@@ -512,20 +402,10 @@ def _admit_page(identity: str, captured_url: str, method: str) -> dict:
 
 
 def _seen_elsewhere(identity: str, actual: str) -> None:
-    """把**浏览器实际停在哪一页**记在这个待办上 —— 拒绝的那一刻手上就有它。
+    """把浏览器实际停在哪一页记在这个待办上。调用方必须持 `_lock`。
 
-    调用方必须持 `_lock`。**只记,不判**:改不改用这个地址仍然要人在补抓页上
-    点一下,所以「扩展不会用另一篇文章静默覆盖」一个字都没松 —— 松的只是
-    「人得自己去地址栏抄一遍」。
-
-    事故形态:站点按浏览器语言跳转(`openai.com/index/x` 在中文浏览器里落到
-    `openai.com/zh-Hans-CN/index/x`)之后,这一类订阅**每一次**都被拒,而人看到
-    的只有一句「网址不同」:真实的最终网址服务端此刻拿着,却丢掉了。更坏的是
-    拒绝语原来指向的那条出路(「回知识库核对最终网址并重新发起」)在页面上**当场
-    做不到** —— 有待办时那一栏和「发起」都是禁用的,得先在下面取消待办。
-    **不在这里顺手剥掉语言前缀**:那是站点自己的约定,`/zh-Hans-CN` 在别的站
-    完全可能是路径的真身,剥错一次就是把**另一篇**文章的正文写进这一条,而
-    `page_url` 那份口径的底线正是「宽的那头只会多认一个同页地址」。
+    只记,不判:改不改用这个地址仍要人点一下。不在这里顺手剥语言前缀(按浏览器语言
+    跳转的站点):剥错一次就是把另一篇文章的正文写进这一条。
     """
     intent = _intents.get(identity)
     if intent and intent['status'] == 'pending':
@@ -533,21 +413,16 @@ def _seen_elsewhere(identity: str, actual: str) -> None:
 
 
 def _admit_item(intent: dict) -> None:
-    """条目**还是**请求绑定的那一版吗 —— 读之前就问,不等人读完。
-
-    这只是**早一道**:真正的互斥在 `save` 那条 UPDATE 自己的 WHERE 里。
-    """
+    """条目还是请求绑定的那一版吗。只是早一道(读之前就问,不等人读完);真正的互斥在
+    `save` 那条 UPDATE 自己的 WHERE 里。"""
     with reg.db() as conn:
         if not _refresh_status(intent, _items(conn, [intent['key']]).get(intent['key'])):
             raise ValueError(_STALE)
 
 
 def precheck(identity: str, captured_url: str, body: str, method: str) -> dict:
-    """读正文之前(以及渲染预览之前)先问一次,判据和 `save` 同一组,只是不落库。
-
-    事故形态:扩展信的是上一次刷新下拉时缓存的那份清单,于是「已经写不进去的
-    请求」要等人读完整页、核对完预览、点下提交才被 409 拒 —— 白读一整页。
-    """
+    """读正文之前(以及渲染预览之前)先问一次,判据和 `save` 同一组,只是不落库:
+    写不进去的请求要在人读完整页之前就拒,扩展不许信自己缓存的清单。"""
     characters = len(_admit_body(body)[0]) if body else 0
     with _lock:
         state = _admit_page(identity, captured_url, method)
@@ -570,11 +445,9 @@ def save(identity: str, captured_url: str, title: str, body: str, method: str) -
             raise ValueError(_NOT_PENDING)
         intent = _intents[identity]
         actual_url = state['page_url']
-        # `confirmed` 记的是**有没有人逐字看过这份正文**,不是「这次写入合不合法」。
-        # 扩展那道「我已核对」撤掉之后(取舍见 docs/decisions/browser-capture.md),
-        # 这条路上确实没人看过 —— 人选了这一页、点了采集,正文是提取器读的。
-        # 照旧记 True 就是第二句假证词,而 `manual_paste` 那条(人自己粘的)仍然是
-        # True:**两者在知识库里要分得出来,这里就是分得出来的地方。**
+        # `confirmed` 记的是有没有人逐字看过这份正文,不是「这次写入合不合法」。
+        # 这条路上正文是提取器读的,记 False;只有 `manual_paste` 记 True,两者在
+        # 知识库里要分得出来(取舍见 docs/decisions/browser-capture.md)。
         provenance = dict(method='browser_' + method, page_url=actual_url,
                           page_title=title, captured_at=reg.now(), confirmed=False)
         with reg.db() as conn:
@@ -596,10 +469,8 @@ def save(identity: str, captured_url: str, title: str, body: str, method: str) -
             if changed.rowcount != 1:
                 intent['status'] = 'stale'
                 raise ValueError(_STALE)
-            # 前一世的回执行在这里一并收掉:它永远不会再被认领(`_same_life`),
-            # 留着只会让审计表按「同一个 key 的历次收录」一直长。判据**特意比
-            # `_same_life` 窄**(只认身份这一半):这样它删掉的一定是认领不了的行,
-            # 两边口径万一走岔,也不会把一张还认得出来的回执抹掉。
+            # 前一世的回执行在这里一并收掉(它不会再被认领)。判据特意比 `_same_life`
+            # 窄(只认身份这一半):删掉的一定是认领不了的行。
             conn.execute('DELETE FROM browser_capture_audit WHERE item_key=? '
                          'AND item_fetched_at<>?', (intent['key'], current['fetched_at']))
             conn.execute('INSERT INTO browser_capture_audit '
@@ -613,39 +484,16 @@ def save(identity: str, captured_url: str, title: str, body: str, method: str) -
 
 
 def save_pasted(key: str, body: str, life: str = '') -> dict:
-    """**人直接粘贴的正文** —— 「问题与待办」里那颗「手动补正文」的后端。
+    """人直接粘贴的正文 —— 「问题与待办」里那颗「手动补正文」的后端。
 
-    和扩展那条路**共用准入判据和复位列**:正文够不够只有 `_admit_body` 一份
-    (`grab_page.body_confirmed`,按行去重之后的字数门槛),要换的那几列只有
-    `_REPLACE_BODY` 一份。所以这里不是第二套口径,而是同一套的第二个入口。
-
-    **它拿不到、也不假装拿到「这一页就是那篇文章」的证据。** 扩展那条路有
-    `_admit_page`(浏览器交回来的网址规范化之后必须等于指定的最终网址),而粘贴
-    压根没有「一页」可比 —— 断言正文属于这篇文章的是**人自己**,所以
-    `body_provenance` 记 `manual_paste` 并且 `confirmed=True` 指的是「人确认过」,
-    不是「我们核对过那一页」。两者在知识库里要分得出来,这就是分得出来的地方 ——
-    **而且现在只有这一条路写得出 `confirmed=True`**:扩展那两条上那道「我已核对」
-    撤了,它们如实记 `False`(见 `save` 里那一段)。
-
-    **互斥照旧待在 UPDATE 自己的 WHERE 里**(元规则),而且判据和扩展那条路**逐字
-    相同**:key / 来源 / 原网址 / 正文指纹 / 修订号 / 非 X 观点 / 这一类来源准不准
-    从链接取正文(`link_body_sql`,名单齐不齐由 `tests/test_link_body_entries.py`
-    集合级地钉着)/ 未被永久排除。
-    身份那几个值在**同一个写事务里现读**(`BEGIN IMMEDIATE` 之后),不在外面先
-    SELECT 一次 —— 这中间 kb-web 里那一轮补抓 worker 完全可能已经把这一行换掉。
-    `rowcount != 1` 就是拒绝信号。
-
-    **`fulltext_at` 一写上,这条就退出自动补抓队列**(口径在
-    `fulltext.queued_sql`)。好处是刚补的正文不会被下一轮补抓盖掉;代价是万一粘
-    错了,出路是再粘一次(这条路可重复,不像导出那样不可逆)。
-
-    **`life` 是人打开那个粘贴框时这一条在第几世**(口径在
-    `kb.intake_diag.warrant.life_sql`)。上面那段「身份那几个值在同一个写事务里
-    现读」防的是**并发写入方**(补抓 worker 刚把这一行换掉),它防不了**旧表单**:
-    框开着的时候这条内容被清理删掉又从同一个链接收回来,现读到的是新一世的
-    url / 指纹 / 修订号,于是这段正文**写得进去** —— 而人断言「这段正文属于这篇
-    文章」时看着的是另一条(第 1 轮自由审查 R2)。带了就 AND 进同一条 UPDATE;
-    没带照旧(扩展那条路有它自己那道 `_same_life`)。
+    - 和扩展那条路共用准入判据(`_admit_body`)和复位列(`_REPLACE_BODY`);互斥在 UPDATE
+      自己的 WHERE 里,判据和那条路逐字相同,身份那几个值在同一个写事务里现读。
+    - 没有「一页」可比,断言正文属于这篇文章的是人自己:记 `manual_paste`、
+      `confirmed=True`。只有这一条路写得出 True。
+    - `fulltext_at` 一写上,这条就退出自动补抓队列(`fulltext.queued_sql`);粘错了的
+      出路是再粘一次。
+    - `life` 是人打开粘贴框时这一条在第几世(`kb.intake_diag.warrant.life_sql`),防旧
+      表单:框开着时这条被删掉又从同一链接收回来。带了就 AND 进同一条 UPDATE。
     """
     from kb.intake_diag import warrant
 

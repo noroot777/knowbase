@@ -20,15 +20,11 @@ def main():
     todo = pending_docs(conn, 0)
     print(f"[extract-p] 待提取 {len(todo)} 篇, {WORKERS} 并发", flush=True)
 
-    # 预取模型输入,worker 不碰数据库。空正文在这儿就筛掉:拿空串去调 LLM 必然
-    # 产出一份只凭标题编的判定,还要按 token 付钱。两档判定与另外两条路共用
-    # kb.extract 那一份(这个脚本自称与 `kb extract --writeback` 等价)。
-    #
-    # **标题、账号、正文、版本号四样取自同一个快照**(model_input 一条语句),
-    # 回答的不是一件事:版本号给 mark_no_body 做条件 UPDATE,指纹给
-    # commit_extraction 比对 ——这一趟几千篇要跑几十分钟,期间某一篇完全可能被
-    # 整篇换掉(补抓把跳转壳换成全文),落库前拿它比一次。拆成几句读就会把
-    # 旧标题配上新正文喂给模型(见 extract.input_fingerprint)。
+    # 预取模型输入,worker 不碰数据库。空正文在这儿就筛掉(拿空串调 LLM 只会凭标题编
+    # 一份判定);两档判定与另外两条路共用 kb.extract 那一份。
+    # 标题、账号、正文、版本号四样取自同一个快照(model_input 一条语句):版本号给
+    # mark_no_body 做条件 UPDATE,指纹给 commit_extraction 比对 —— 这一趟跑得久,期间
+    # 某一篇可能被整篇换掉;拆成几句读会把旧标题配上新正文喂给模型。
     jobs = []
     empty = no_text = tried = 0
     for row in todo:
@@ -45,9 +41,9 @@ def main():
             continue
         jobs.append(snap)
     if tried:
-        # 0 行的那次 UPDATE 也把事务开着了,所以按「试过几次」提交、不按
-        # 「写进去几条」:后面的 tag 回写要先取维护锁,攥着没提交的写事务
-        # 去等锁会把持锁那边卡死(见 `docs/decisions/maintenance-lock.md` 锁序那条)
+        # 0 行的那次 UPDATE 也把事务开着了,所以按「试过几次」提交、不按「写进去几条」:
+        # 后面的 tag 回写要先取维护锁,攥着没提交的写事务去等锁会把持锁那边卡死
+        # (见 `docs/decisions/maintenance-lock.md` 锁序那条)
         conn.commit()
     if no_text:
         print(f"[extract-p] 无正文可提取 {no_text} 篇(仅图片等,已记录)", flush=True)
@@ -56,9 +52,8 @@ def main():
 
     ok = failed = stale_body = 0
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        # **account 也要传** —— 软广判定按「这个号在卖什么」读文末那段,账号名
-        # 是判据的一部分(模板见 kb.extract_llm)。三条提取路径的输入口径必须
-        # 一样,不然同一篇文章在这个脚本和管道上判出不同结果。
+        # account 也要传:软广判定按「这个号在卖什么」读,账号名是判据的一部分。
+        # 三条提取路径的输入口径必须一样。
         futs = {pool.submit(extract_with_llm, s["title"], s["body"],
                             account=s["account"]): s
                 for s in jobs}
@@ -72,10 +67,8 @@ def main():
                 print(f"[{i}/{len(jobs)}] FAIL {title[:28]}: {str(e)[:80]}", flush=True)
                 continue
             try:
-                # 校验 → 落库 → 提交 → 回写整段在「维护锁 → kb.db 写锁」里,
-                # 和另外两条路同一个入口:这中间没有别人能把正文换掉,而攥着一个
-                # 没提交的写事务去等维护锁会把持锁的清理卡死在它自己的 DELETE 上
-                # (SQLite 的写锁不认那把锁)。见 extract.commit_extraction。
+                # 校验 → 落库 → 提交 → 回写整段在「维护锁 → kb.db 写锁」里,和另外两条路
+                # 同一个入口(见 extract.commit_extraction)。
                 commit_extraction(
                     conn, path, data, seen,
                     on_error=lambda e, p=path: print(f"    [writeback-fail] {p}: {e}",

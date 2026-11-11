@@ -28,8 +28,8 @@ def _triage_path():
     return config.data_dir() / "fav_triage.json"
 
 
-# 片段来源的中文名。给人读的只有收藏面板那一处(`kb/static/js/fav.js` 自己有
-# 一份同样的表),这里这一份是喂给模型的 —— 没有文档的收藏拿它当"出处"。
+# 片段来源的中文名,喂给模型的那一份(没有文档的收藏拿它当「出处」);给人读的那份在
+# `kb/static/js/fav.js`,两处各一份。
 ORIGIN_LABEL = {"doc": "知识库文章", "daily": "每日日报",
                 "chat": "知识问答", "feed": "订阅内容"}
 
@@ -46,9 +46,8 @@ def _now() -> str:
 def _read_body(path: str | None, limit: int) -> str:
     """读文章正文(去 frontmatter),截断到 limit 字。
 
-    `path` 可以为空:日报正文、问答回答、还没导出的订阅条目收下来的片段没有
-    vault 文档(见 `kb.store_migrate.FAVORITES_TABLE`)。那时行动卡只能围着引文本身
-    做 —— 拿 `vault_root() / None` 去读是 TypeError,会把整条行动卡打掉。
+    `path` 可以为空(日报正文、问答回答、未导出的订阅条目收下来的片段没有 vault 文档):
+    返回空串,行动卡只围着引文本身做。
     """
     if not path:
         return ""
@@ -103,9 +102,8 @@ def extract_action(fav_id: int) -> dict | None:
     失败静默返回 None——行动卡是增强,不能生成也不影响收藏本身。"""
     conn = store.connect()
     try:
-        # LEFT JOIN:没有 path 的收藏(日报/问答/未导出的订阅条目)在内连接下
-        # 一行都查不到 —— 行动卡静默不生成,面板上那一条永远只是一段引文。
-        # 元数据回落到收藏那一刻的快照。
+        # LEFT JOIN:没有 path 的收藏(日报/问答/未导出的订阅条目)在内连接下一行都查不到,
+        # 行动卡就静默不生成。元数据回落到收藏那一刻的快照。
         row = conn.execute(
             "SELECT f.id, f.path, f.quote, f.note, f.origin, f.created_at,"
             + FAVORITE_DOCUMENT_COLUMNS + FAVORITE_DOCUMENT_JOIN
@@ -121,9 +119,8 @@ def extract_action(fav_id: int) -> dict | None:
         f"用户只收藏了文中这一段(行动卡应该围绕这段话):\n{row['quote']}\n\n"
         if row["quote"] else ""
     )
-    # 出处那两格在没有文档的来源上是空的(日报正文、问答回答都不是某个公众号
-    # 在某天发的)。留空会在 prompt 里渲染成「出处: · 」,模型只能照着一行标点
-    # 猜;填 origin 的中文名 + 收藏日期,它至少知道这段话是自己库里的产物。
+    # 出处那两格在没有文档的来源上是空的:填 origin 的中文名 + 收藏日期,
+    # 不让 prompt 里渲染出一行空的「出处: · 」。
     account = row["account"] or ORIGIN_LABEL.get(row["origin"], "知识库")
     published = (row["published"] or "")[:10]
     published = f"发布于 {published}" if published else f"收藏于 {(row['created_at'] or '')[:10]}"
@@ -195,11 +192,8 @@ def _fingerprint(rows) -> str:
 def _inbox_rows():
     conn = store.connect()
     try:
-        # LEFT JOIN,理由同 extract_action:内连接会把没有 path 的那批条目从
-        # 分诊里整个漏掉 —— 它们照旧堆在待试清单上,却永远分不到任何一组
-        # (前端兜底把未覆盖的塞进"新收藏,还没分诊",于是分诊跑完它们还在那儿)。
-        # **指纹也是按这批行算的**(`_fingerprint`),漏掉等于收藏新增一条日报
-        # 片段时缓存仍判"新鲜"。
+        # LEFT JOIN,理由同 extract_action:内连接会把没有 path 的条目从分诊里整个漏掉。
+        # 指纹也是按这批行算的(`_fingerprint`),漏掉等于新增一条日报片段时缓存仍判「新鲜」。
         return conn.execute(
             "SELECT f.id, f.quote, f.note, f.action_json, f.created_at, f.updated_at,"
             + FAVORITE_DOCUMENT_COLUMNS + FAVORITE_DOCUMENT_JOIN

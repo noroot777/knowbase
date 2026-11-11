@@ -1,18 +1,13 @@
-"""「从日常浏览器导入 X 登录态」那条链的**文案层**:结论码 → 人话。
+"""「从日常浏览器导入 X 登录态」那条链的文案层:结论码 → 人话。
 
-从 `x_login_import` 拆出来的一层(那个文件到了 700 行上限)。只放**纯函数和词表**:
-不碰 profile、不读留痕、不认识 CDP,所以这一层改文案不必重跑浏览器那一组。
-留痕(`ledger()`)、`state()`、`summary()` 仍在 `x_login_import` 里 —— 它们有模块状态,
-而测试是 `patch.object(x_login_import, 'ledger()', …)` 打桩的,搬过来等于让那个桩静默失效。
-
-`x_login_import` 用 `from` 导入这几个名字,所以 `patch.object(x_login_import, '_detail', …)`
-照旧生效(它改的是调用方自己那张名字表)。
+只放纯函数和词表:不碰 profile、不读留痕、不认识 CDP。留痕(`ledger()`)、`state()`、
+`summary()` 在 `x_login_import` 里(它们有模块状态);那边用 `from` 导入这里的名字。
 """
 
 from __future__ import annotations
 
-#: 结论码 → 面板上该跟着说的那半句。**`ok` 之外一律不许说成「可以用了」**。
-#: `writing` / `unsaved` 是这一块自己的两档,其余六档是当场那次验证的结论
+#: 结论码 → 面板上该跟着说的那半句。`ok` 之外一律不许说成「可以用了」。
+#: `writing` / `unsaved` 是这一块自己的两档,其余是当场那次验证的结论
 #: (`x_browser.verify_timeline`)。
 _VERDICT_TAIL = {
     'ok': '当场验证通过',
@@ -37,18 +32,16 @@ _VERDICT_TAIL = {
 }
 
 
-#: 「盘上跟验证完那一刻对不上」的几种记法。**它们在不在,就是「有没有保存差异」**
-#: —— `_persistence_gap` 要么一个不给,要么四个一起给。
+#: 「盘上跟验证完那一刻对不上」的几种记法,它们在不在就是「有没有保存差异」:
+#: `_persistence_gap` 要么一个不给,要么四个一起给。
 _GAP_KEYS = ('vanished', 'absent', 'stale', 'extra')
 
 
 def _gap_why(last: dict) -> str:
-    """保存差异那半句(没有差异就是空串)。**口径只有一份** —— 验证过了和验证没过
-    这两条路都要说同一件事,各写一遍迟早只改一处。
+    """保存差异那半句(没有差异就是空串)。验证过了和没过两条路共用这一份口径。
 
-    **五档的下一步各不一样,所以不许折叠。** 顺序是故意的:`vanished` 跟存盘无关
-    (验证刚过那一刻浏览器里就没有它了),所以排在关闭结果前面;关闭失败是 `stale`
-    的常见病因,所以排在它前面。
+    各档的下一步不一样,不许折叠。顺序是故意的:`vanished` 跟存盘无关(验证刚过那一刻
+    浏览器里就没有它了),排在关闭结果前面;关闭失败是 `stale` 的常见病因,排在它前面。
     """
     if not any(k in last for k in _GAP_KEYS):
         return ''
@@ -58,8 +51,8 @@ def _gap_why(last: dict) -> str:
     if last.get('closed_cleanly') is False:
         return '关闭那个无头浏览器时没能正常存盘'
     if last.get('stale'):
-        # 这一档涵盖「值不同 / 有效期不同 / 读写属性变了 / 同名少了一条」——
-        # 四种写法都只说得出「对不上」,所以话也只说到这一步,别声称是哪一种。
+        # 这一档涵盖「值不同 / 有效期不同 / 读写属性变了 / 同名少了一条」,
+        # 话只说到「对不上」,别声称是哪一种。
         return (f'{"、".join(last["stale"])} 在盘上跟验证通过时那一份不一致'
                 f'（旧值、旧有效期、属性变了，或者少了一条）')
     if last.get('absent'):
@@ -79,21 +72,18 @@ def _detail(verdict: str, count: int, last: dict, note: str) -> str:
                   f'重新打开之后它们还留在磁盘上、X 也还认这份登录态。'
                   f'以后定时同步用这个 profile，不再需要点授权弹窗')
     elif verdict == 'unsaved' and last.get('final'):
-        # **同一档结论,两道闸,差在「哪一刻的那一份没留下」。** 这一道拦下的是
-        # 「重开验证通过了,可它用的那一份是那次加载里新换发的,关掉就没了」——
-        # 说成「没有这一轮写的那一份」就把人指错方向(他写进去的那份其实好好的)。
+        # 同一档结论的另一道闸:重开验证通过了,但它用的那一份是那次加载里新换发的、
+        # 关掉就没了。不能说成「没有这一轮写的那一份」(他写进去的那份其实好好的)。
         detail = (f'{count} 个 cookie 写进去了，重新打开也还认这份登录态，但'
                   f'最后那次验证用的那一份关掉之后没留在盘上 —— {_gap_why(last)}')
     elif verdict == 'unsaved':
-        # 这一档最容易被误读成「那就再试一次呗」,所以把**为什么**说出来。
-        # **「当场也能用」只许出现在这一档** —— 它只在 `verdict == 'ok'` 时才到得了
-        # 这里(见 `install`),所以这句话是有依据的。
+        # 把「为什么」说出来。「当场也能用」只许出现在这一档:它只在 `verdict == 'ok'`
+        # 时才到得了这里(见 `install`)。
         detail = (f'{count} 个 cookie 写进去了，当场也能用，但重新打开这个 profile '
                   f'之后没有这一轮写的那一份 —— {_gap_why(last)}')
     else:
-        # 验证没过那几档。**保存差异也要说,但接在后面,不许顶掉已经查明的原因** ——
-        # 站点拒绝登录时它多半顺手清掉了凭证,于是盘上确实也对不上(第 4 轮审查
-        # 实测:回调明确返回 `login`,产品却报 `unsaved` 并声称「当场也能用」)。
+        # 验证没过那几档。保存差异也要说,但接在后面,不许顶掉已经查明的原因
+        # (站点拒绝登录时多半顺手清掉了凭证,盘上确实也对不上)。
         reopened_failure = verdict == 'unconfirmed' and last.get('again') in (
             'failed', 'limited', 'session_limited', 'challenge', 'not-loaded', 'no-tweets')
         reason = last['again'] if reopened_failure else verdict

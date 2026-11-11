@@ -22,11 +22,8 @@ from kb.search import Filters, search
 
 
 def cmd_index(args) -> int:
-    """整趟在维护锁里:扫描读到的是那一刻磁盘上的内容,而删文件和 documents
-    行是另一个进程的事(存量清理 `scripts/feed_trim_history.py`)。不互斥的话
-    这一趟会拿删除**之前**读到的内容把刚清掉的文档写回去,库里留下一行指向不
-    存在文件的 documents(搜得到、点开没有原文)。原委见 `kb.maintenance`。
-    """
+    """整趟在维护锁里:否则会拿另一个进程(存量清理)删除之前读到的内容,把刚清掉的
+    文档写回去,库里留下指向不存在文件的 documents 行。见 `kb.maintenance`。"""
     from kb.maintenance import LockBusy, maintenance_lock
 
     def waiting(waited: float) -> None:
@@ -98,11 +95,8 @@ def cmd_extract(args) -> int:
     print(f"[extract] 待提取 {len(todo)} 篇 (model={stage_model('extract')})")
     ok = failed = empty = no_text = stale_body = 0
     for i, row in enumerate(todo, 1):
-        # 标题、账号、正文、版本号一条语句读出来(见 extract.model_input):拆成
-        # 几句的话,「这一版没有文字」那个终态会落到另一版正文上,而模型会收到
-        # 一份跨版拼出来的输入。顺带这也是 commit_extraction 那道校验的取样点
-        # —— 两个机制问的不是一件事(version 是"索引里哪一版文件",指纹是"我
-        # 读到的那组输入长什么样"),但都该取自同一个快照。
+        # 标题、账号、正文、版本号一条语句读出来(见 extract.model_input);
+        # commit_extraction 那道校验用的指纹也取自同一个快照。
         snap = model_input(conn, row["path"])
         version, body = snap["version"], snap["body"]
         # 空正文的两档判定与管道共用 kb.extract 那一份,别在这儿另写一套 ——
@@ -130,9 +124,8 @@ def cmd_extract(args) -> int:
         # 标题在模型调用期间被换过(补抓把跳转壳换成全文)就丢掉这次结果。
         seen = snap["seen"]
         try:
-            # **account 也要传** —— 软广判定按「这个号在卖什么」读文末那段,
-            # 账号名是判据的一部分(模板见 kb.extract_llm)。三条提取路径的
-            # 输入口径必须一样,不然同一篇文章在命令行和管道上判出不同结果。
+            # account 也要传:软广判定按「这个号在卖什么」读文末那段,账号名是判据的
+            # 一部分。三条提取路径的输入口径必须一样。
             data = extract_with_llm(snap["title"], body,
                                     account=snap["account"])
             # 校验 → 落库 → 提交 → 回写整段在「维护锁 → kb.db 写锁」里:这中间
@@ -205,8 +198,6 @@ def cmd_search(args) -> int:
 def cmd_ask(args) -> int:
     """意图问答:直接复用 Web 端那条链路(kb.askflow.run_ask)。
 
-    旧实现是自己 top-8 检索 + 拼 prompt 调本机 claude CLI,既吃不到 agentic/
-    枚举(“都有哪些”会被 top-K 截断),也用不上设置面板里配的 API key。
     --source/--account/--tag/--entity 作为硬过滤原样传下去(和 kb search 同语义),
     run_ask 收到它就走规划管线把过滤编进 SQL,不靠提示词求模型遵守。
     """

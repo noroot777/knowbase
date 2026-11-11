@@ -1,18 +1,9 @@
 # -*- coding: utf-8 -*-
 """编码子进程的本体:加载 bge-m3,按帧收请求、回向量,stdin 读到 EOF 就退出。
 
-**把模型放进子进程的唯一理由是内存**:bge-m3 在 MPS 上光权重就 ~3.0 GB,而批量
-编码时每出现一种新的 batch 形状,MPS 的显存池就再涨一截、且永不回落。kb-web 跑
-几轮 index 之后常驻 8.8 GB(实测峰值 11 GB),`ps` 的 RSS 还看不出来——绝大部分
-被 macOS 压缩换出了,只表现为 swap 打满。
-
-而这笔内存在进程内根本收不回来(2026-09-08 实测):
-  - `torch.mps.empty_cache()`  → driver 4.82→4.20 GB,phys_footprint 只掉 8 MB
-  - `del model` + gc + 上面那句 → phys_footprint 5901→4157 MB,还剩 4 GB 要不回
-  - 改 fp16 只把权重从 2.96 压到 1.07 GB,编码峰值一模一样(5.9 GB),不解决问题
-
-**进程边界是唯一可靠的回收手段**,所以模型活在这里,活完就死。协议与生命周期
-见 kb/embed_pool.py。
+把模型放进子进程的唯一理由是内存:MPS 的显存池随 batch 形状只涨不退,进程内
+(`empty_cache`、`del model`、fp16)都收不回来,进程边界是唯一可靠的回收手段。
+协议与生命周期见 kb/embed_pool.py。
 """
 
 from __future__ import annotations
@@ -26,15 +17,11 @@ from kb.config import EMBED_BATCH_BUDGET, EMBEDDING_MODEL
 
 _LEN = struct.Struct("<I")
 
-# 一批的注意力张量约 B × heads × L² × 4 字节,随文本长度平方涨。Apple 的 MPS
-# 后端对单个 buffer 有上限(约 2/3 统一内存),一条 3566 token 的 chunk 混进
-# 32 条的批就要 24.25 GiB,直接 RuntimeError: Invalid buffer size。
-# 所以按 B × L² 控预算动态缩批:短文本仍然满批,长文本自动降到一两条。
-# 长度用字符数估:中文约 1 字 1 token,英文/代码的 token 数远少于字符数,
-# 即这个估计只会偏保守(批切得比必要的更小),不会漏判。
-#
-# 预算大小直接决定峰值内存:它定的是「一批最多多大」,而 MPS 的显存池会涨到
-# 见过的最大批次那个规模。取值见 kb/config.py 的 EMBED_BATCH_BUDGET。
+# 一批的注意力张量约 B × heads × L² × 4 字节,而 MPS 对单个 buffer 有上限,长文本混进
+# 满批会直接 RuntimeError: Invalid buffer size。所以按 B × L² 控预算动态缩批。
+# 长度用字符数估:只会偏保守(批切得更小),不会漏判。
+# 预算大小直接决定峰值内存(MPS 的显存池会涨到见过的最大批次那个规模),
+# 取值见 kb/config.py 的 EMBED_BATCH_BUDGET。
 _BATCH_BUDGET = EMBED_BATCH_BUDGET
 
 

@@ -69,9 +69,8 @@ def initialize(connection):
                              ('score_rank', 'INTEGER NOT NULL DEFAULT 0')):
         if name not in columns:
             connection.execute(f'ALTER TABLE youtube_videos ADD COLUMN {name} {definition}')
-    # 两榜合一之后 `heat`/`value`/`heat_rank`/`value_rank` **停止读写但不 DROP**
-    # (主干迁移只增不减)。补列那一刻把老的热度名次搬进新列:不搬的话存量库在下一轮
-    # 排名跑完之前,面板上整张榜都是「—」,`select` 看到的也全是 0 名。
+    # `heat`/`value`/`heat_rank`/`value_rank` 停止读写但不 DROP(主干迁移只增不减)。补列那一刻
+    # 把老的热度名次搬进新列,否则存量库在下一轮排名之前整张榜没有名次。
     if 'score' not in columns:
         connection.execute('UPDATE youtube_videos SET score=heat, score_rank=heat_rank')
     if 'metadata_pending' not in columns:
@@ -83,10 +82,9 @@ def initialize(connection):
     sync_window.initialize(connection)
     connection.execute("UPDATE youtube_videos SET state='deferred',gate_code='legacy',retry_at=0 "
                        "WHERE state='excluded' AND gate_code=''")
-    # **已完成的不带名次**(`ranking.score` 先把它们拿掉再排)。守在库这一层:落成 ready 那一刻
-    # 就清零,不等下一轮排名 —— 否则这一轮刚做完的那几条在面板上一直挂着「第 1 名」直到再同步
-    # 一轮(审查实测)。触发器管住每一个写入方(包括还没重启的旧进程、一次性脚本);
-    # 下面那句只清它建起来之前就落下的存量。
+    # 已完成的不带名次(`ranking.score` 先把它们拿掉再排)。守在库这一层:落成 ready 那一刻就
+    # 清零,不等下一轮排名。触发器管住每一个写入方(包括没重启的旧进程、一次性脚本);
+    # 下面那句只清触发器建起来之前落下的存量。
     connection.execute('''CREATE TRIGGER IF NOT EXISTS youtube_ready_unranked
         AFTER UPDATE ON youtube_videos WHEN NEW.state='ready' AND NEW.score_rank<>0
         BEGIN UPDATE youtube_videos SET score_rank=0 WHERE video_id=NEW.video_id; END''')
@@ -136,14 +134,11 @@ def discover(source, entries):
             if permanently_excluded({'entry': entry}, connection):
                 continue
             entry = snapshot(entry)
-            # **估算数据不许覆盖已有的精确数据。** 指定日期那一轮和元数据核实带回真实发布时间
-            # 和播放量,普通一轮的 flat 列表只有粗日期和 views=0(见 `windowed_discovery.lightweight`)。
-            # 判据待在这条语句自己的 CASE 里 —— 先 SELECT 一次再决定要不要写,中间那一下
-            # 没有锁,而写错的后果是一条已经排好名的候选被降级成「没有播放量」,下一轮
-            # 候选榜上就找不到它了。反过来钉一边:精确数据照旧覆盖估算数据。
-            # **播放量按「这一份是不是估算来源」判,不按正负判**:0 既可能是「不知道」
-            # (flat 列表一律给 0)也可能是「确实没人看」(刚发布的视频),按正负判就让后者
-            # 永远盖不住一个过时的正数 —— 判据跟 entry 那一行同源,口径只有一份。
+            # 估算数据不许覆盖已有的精确数据(flat 列表只有粗日期和 views=0,见
+            # `windowed_discovery.lightweight`);精确数据照旧覆盖估算数据。判据待在这条语句
+            # 自己的 CASE 里,不先 SELECT 再决定。
+            # 播放量按「这一份是不是估算来源」判,不按正负判:0 既可能是「不知道」也可能是
+            # 「确实没人看」。判据跟 entry 那一行同源。
             connection.execute('''INSERT INTO youtube_videos
                 (video_id,entry,views,updated_at) VALUES(?,?,?,?)
                 ON CONFLICT(video_id) DO UPDATE SET
@@ -200,12 +195,8 @@ def rows(source_ids=None, connection=None):
 def recalibrate(video_id, entry):
     """把一条估算候选的 `entry` 换成校准过的那一份(事实日期、真实播放量)。
 
-    **判据待在语句自己的 WHERE 里** —— 只改还标着 `approximate` 的那一条。先 SELECT
-    一次再决定的话,中间那一下没有锁(legacy `isolation_level` 下 SELECT 不开事务),
-    而另一轮可能正好在同一刻校准同一条。**0 行不是失败**:那说明别人已经校准过了,
-    正是想要的末态。
-
-    不走 `update()`:它的白名单是无条件覆盖那一类字段,`entry` 不能那样写。
+    判据待在语句自己的 WHERE 里:只改还标着 `approximate` 的那一条。0 行不是失败
+    (别人已经校准过了)。不走 `update()`:它的白名单是无条件覆盖,`entry` 不能那样写。
     """
     payload = json.dumps(snapshot(entry), ensure_ascii=False)
     views = entry.get('views')
@@ -276,12 +267,8 @@ def update(video_id, **values):
 
 
 def failed(row, error):
-    """这条视频这一轮失败了。**落库那份文本一律由 `diagnosis.shown` 出**,这儿不自己裁。
-
-    这就是人在候选排名里读到的那一行(`listing` 只交 `reason`、面板直接显示它),
-    所以它是**整条诊断交付链的末端**。原先这儿取 `str(error)[:1000]`,把权威诊断
-    换成了被裁过的摘要 —— 事故形态和判据见 `diagnosis.shown`。
-    """
+    """这条视频这一轮失败了。落库那份文本一律由 `diagnosis.shown` 出,这儿不自己裁:
+    它就是人在候选排名里读到的那一行(`listing` 只交 `reason`),是诊断交付链的末端。"""
     attempts = row['attempts'] + 1
     told = shown(error, 1000)
     update(row['video_id'], state='failed', attempts=attempts,
@@ -307,11 +294,9 @@ def ready(source):
 def shelf(row):
     """候选榜上这一条归哪一格。面板按它分组,口径只有这一份。
 
-    **不处理的判据排在名次前面。** 处理那一步拒掉一条(直播回放、Shorts)只改状态和理由,
-    名次要等下一次重排才清 —— 先看名次的话,它照旧落在日期榜里(审查实测)。
-    `ranked` 是排上名、还在等处理的,面板按发布日期把它们摊开;没排上名的分三格:已完成、
-    不处理(过滤、判定不处理或用户移除)、暂未排名(候选身份还在、名次被清掉了,比如元数据
-    挂起等核实,下一轮排名时回榜)。
+    不处理的判据排在名次前面:处理那一步拒掉一条只改状态和理由,名次要等下次重排才清。
+    `ranked` 是排上名、还在等处理的;没排上名的分三格:已完成、不处理(过滤、判定不处理或
+    用户移除)、暂未排名(候选身份还在、名次被清掉,下一轮排名时回榜)。
     """
     if row['state'] == 'ready':
         return 'ready'
@@ -323,13 +308,12 @@ def shelf(row):
 
 
 def listing(source_id=None, limit=100, settings=None):
-    """**排上名的一条都不截**:截在第 100 条,名次靠后的那些就从它们那天的分组里消失,
-    人只会以为那天就这么几条。没排上名的那三格各留最近 `limit` 条,总数在 `shelves` 里照报
-    —— 已完成那一格只增不减,不截的话这一包会跟着历史无限长下去。
+    """排上名的一条都不截(截了,名次靠后的会从它们那天的分组里消失)。没排上名的那三格
+    各留最近 `limit` 条,总数在 `shelves` 里照报。
 
-    「最近」按**时刻**比,不按字符串比:库里的发布时间带着不同的偏移(列表估算写 UTC、
-    元数据写上海时区),字典序不等于先后。解析走 `ranking.stamp`,跟排名用的是同一份;
-    解析不出来的排最后。`settings` 给了才标 `admitted`(`ranking.admissible`)。
+    「最近」按时刻比,不按字符串比:库里的发布时间带着不同的偏移,字典序不等于先后。
+    解析走 `ranking.stamp`(跟排名同一份),解析不出来的排最后。`settings` 给了才标
+    `admitted`(`ranking.admissible`)。
     """
     from kb.youtube.ranking import admissible, stamp  # 延迟 import:ranking 顶上就 import 了本模块
     candidates = rows([source_id] if source_id is not None else None)
@@ -356,9 +340,8 @@ def listing(source_id=None, limit=100, settings=None):
         result.append({key: row[key] for key in ('video_id', 'source_id', 'channel', 'views',
                       'score', 'score_rank', 'state', 'reason', 'duration')}
                       | {key: entry.get(key, '') for key in ('title', 'url', 'published')}
-                      # **估出来的那条要带上这面旗。** flat 列表发现时 `views` 一律写 0
-                      # (列表页读不到播放量),面板不知道这回事就会把「没数据」显示成
-                      # 「0 次观看」—— 那是在替 YouTube 说一句它没说过的话。
+                      # 估出来的那条要带上这面旗:flat 列表发现时 `views` 一律写 0,
+                      # 面板不许把「没数据」显示成「0 次观看」。
                       | {'approximate': bool(entry.get('approximate')), 'shelf': group,
                          'published_at': published.timestamp() if published else None,
                          'admitted': bool(settings) and group == 'ranked' and admissible(row, settings)})

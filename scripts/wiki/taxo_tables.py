@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""两张图谱的**固定分类表**,以及表本身的数据结构(`Cat` / `Taxonomy`)。
+"""两张图谱的固定分类表,以及表本身的数据结构(`Cat` / `Taxonomy`)。
 
-单独一个文件是因为 `taxonomy.py` 写到 714 行、越过了 700 行上限;分类表是里面
-最独立的一块——纯数据、没有模块级可变状态,谁也不会去改它的绑定,搬出来最安全。
-
-`taxonomy.py` 里 `from taxo_tables import *` 过去的那几个名字仍然照旧可用
-(`T.PROJECTS` / `T.SKILLS` / `T.Taxonomy` / `T.Cat` / `T.TAXONOMIES`)。
+纯数据、没有模块级可变状态。`taxonomy.py` 把这几个名字再导出(`T.PROJECTS` / `T.SKILLS` /
+`T.Taxonomy` / `T.Cat` / `T.TAXONOMIES`)。
 """
 from __future__ import annotations
 
@@ -53,13 +50,11 @@ class Taxonomy:
         return out
 
     def sig(self) -> str:
-        """分类表指纹:**任何会改变判定的东西**变了就让整份缓存作废、全部重判。
+        """分类表指纹:任何会改变判定的东西变了就让整份缓存作废、全部重判。
 
-        不能只哈希 code/group/sub。`hint` 是类目说明、`extra_rules` 是 skill
-        「本体是软件还是 skill」那条成员资格规则,两者都原样进 prompt;改了它们
-        判定就该变,签名不动的话旧结论被永久沿用,页面上还是老那批成员
-        (2026-09-22 第 1 轮审查发现)。`fallback` 决定「判不出来落哪」、
-        `item_zh` 决定 prompt 里怎么称呼被判的东西,一并算进去。
+        不能只哈希 code/group/sub:`hint`(类目说明)、`extra_rules`(成员资格规则)都原样进
+        prompt,`fallback` 决定「判不出来落哪」,`item_zh` 决定 prompt 里怎么称呼被判的东西 ——
+        漏算哪一个,改了它之后旧结论都会被永久沿用。
         """
         h = blake2b(digest_size=8)
         h.update(f"{self.item_zh}\0{self.fallback}\0{self.extra_rules}\0".encode())
@@ -130,7 +125,7 @@ PROJECTS = Taxonomy(
     ),
 )
 
-# skill:单层。368 个条目摊到十几个大类刚好,再分子类每格就只剩个位数了。
+# skill:单层。条目摊到十几个大类刚好,再分子类每格就只剩个位数了。
 _SKILL_RULES = """\
 先判它到底是不是 skill:用户拿到手的就是 SKILL.md 指令集、技能包/技能合集、
 CLAUDE.md 一类规范文件,给 Claude Code/Codex 等 AI 编程工具或 Agent 直接装上用的,

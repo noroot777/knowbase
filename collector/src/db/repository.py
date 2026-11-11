@@ -26,10 +26,9 @@ def _parse_create_time_unix(create_time: str) -> int | None:
 
 
 # ── 文章表的列清单只写一份 ────────────────────────────────────────────────────
-# `upsert_article_from_blog` 要把**同一组值**先试着当新行插一次(拿 rowcount 判
-# 「是不是首次发现」),再按原样 upsert 一次。两条语句的列和占位符必须逐字一致,
-# 抄两份迟早会漂,所以抽出来。`is_user_deleted` 写成字面量 0:它是本地标记,
-# 不跟着采集结果走,所以占位符比列少一个。
+# `upsert_article_from_blog` 的两条写语句(试插 + upsert)用同一组列和占位符,
+# 必须逐字一致。`is_user_deleted` 写成字面量 0(本地标记,不跟采集结果走),
+# 所以占位符比列少一个。
 _ARTICLE_COLUMNS = (
     "id, account_name, title, digest, link, cover_url,"
     " create_time, create_time_unix, is_wx_deleted, is_user_deleted,"
@@ -42,10 +41,9 @@ _ARTICLE_VALUES = "?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?"
 class AccountNameTaken(Exception):
     """要订阅的号和一个已有档案同名,而那个档案属于另一个 `__biz`。
 
-    `accounts.name` 是主键,`articles.account_name` 是指向它的外键、导出的 vault
-    目录也按它归档,所以"同名"这件事没法靠改名绕开——把那一行的 fakeid 换成新号
-    等于把旧号的全部历史文章连同导出目录一起接到新号的身份上,而外键全都合法、
-    谁也不报错。只能拒掉,由调用方说清楚是怎么回事。
+    `accounts.name` 是主键,`articles.account_name` 和导出的 vault 目录都按它归档:
+    把那一行的 fakeid 换成新号,等于把旧号的全部历史接到新号身份上,而外键全都
+    合法、谁也不报错。只能拒掉,由调用方说清楚。
     """
 
     def __init__(self, name: str, held: str, wanted: str) -> None:
@@ -54,11 +52,7 @@ class AccountNameTaken(Exception):
 
 
 class ArticleRepository(ExclusionMixin):
-    """文章 / 公众号仓储。
-
-    「不再收录」那一块在同目录的 `_repo_exclusion.py`(mixin,方法照旧通过 self
-    相互调用)。
-    """
+    """文章 / 公众号仓储。「不再收录」那一块在同目录的 `_repo_exclusion.py`(mixin)。"""
 
     def __init__(self, conn: sqlite3.Connection | None = None) -> None:
         self._own_conn = conn is None
@@ -113,24 +107,18 @@ class ArticleRepository(ExclusionMixin):
         )
 
     def enable_crawl_account(self, name: str, fakeid: str) -> str:
-        """用户主动添加:加入批量爬取配置。返回**实际入库的档案键**。
+        """用户主动添加:加入批量爬取配置。返回实际入库的档案键。
 
-        先按 fakeid 认号,认出来了就只更新那一行、把用户给的新名字记进
-        display_name,不再插新行。公众号改名后用户就是拿新名字来添加的
-        (列表上还是旧名、微信里搜不到旧名,这条路几乎必走),而 name 是主键、
-        `articles.account_name` 指着它、导出的 vault 目录也按它归档——照新名字
-        再插一行,库里就有两条同 fakeid 的订阅:同一个号的新文章会被分别写进
-        两套主键,vault 目录跟着裂开,外键还全都合法,面板上像订了两个号。
+        先按 fakeid 认号:认出来了只更新那一行、把新名字记进 display_name,不插
+        新行。name 是主键,文章和 vault 目录都按它归档 —— 改名后照新名字再插一行,
+        同一个号的文章会裂成两套主键、两个目录。
 
-        反过来,**这个名字已经是另一个 `__biz` 的档案时抛 `AccountNameTaken`**,
-        不覆盖它(见那个异常)。移除一个没有历史文章的号会把那一行真删掉
-        (`remove_account_from_list`),所以"同名两个号、第一次点错了"自己有退路:
-        移除之后名字就空出来了,不需要在这里替用户判断谁该让位。
+        这个名字已经是另一个 `__biz` 的档案时抛 `AccountNameTaken`,不覆盖它。
         """
         now = time_now()
         fakeid = (fakeid or "").strip()
         if fakeid:
-            # removed=0 的优先:一个号被移除过又重新订阅时,该复活旧行而不是另起一行
+            # removed=0 的优先:移除过又重新订阅时,复活旧行而不是另起一行
             row = self.conn.execute(
                 "SELECT name FROM accounts WHERE fakeid=? ORDER BY removed, created_at "
                 "LIMIT 1", (fakeid,)
@@ -141,7 +129,7 @@ class ArticleRepository(ExclusionMixin):
                     "UPDATE accounts SET in_crawl_config=1, removed=0, updated_at=? "
                     "WHERE name=?", (now, existing),
                 )
-                # 用户搜到的这个名字就是微信当前昵称,顺手把改名记下来
+                # 用户搜到的这个名字就是绿泡泡上的当前昵称,顺手把改名记下来
                 self.set_account_display_name(existing, name)
                 return existing
         cur = self.conn.execute(
@@ -176,13 +164,11 @@ class ArticleRepository(ExclusionMixin):
         return name
 
     def name_held_by(self, name: str) -> str:
-        """这个档案名现在挂在哪个 `__biz` 上。**只给错误文案用,不是闸门**——
-        闸门是 `enable_crawl_account` 那条 UPSERT 自己的 WHERE(见那里的注释)。
+        """这个档案名现在挂在哪个 `__biz` 上。只给错误文案用,不是闸门 ——
+        闸门是 `enable_crawl_account` 那条 UPSERT 自己的 WHERE。
 
-        `import:` 开头的不算占着:那是链接导入留下的占位键(`upsert_import_account`),
-        本来就是等着被真正的归属填上的,拿它当"另一个号"会让这类存量账号永远订阅
-        不了。空 fakeid 同理——还没核实过归属,不是另一个号。两条豁免跟那条 WHERE
-        里的两句一一对应。
+        `import:` 占位键和空 fakeid 不算占着(还没核实过归属),跟那条 WHERE 里的
+        两句豁免一一对应。
         """
         row = self.conn.execute(
             "SELECT fakeid FROM accounts WHERE name=?", (name,)
@@ -246,10 +232,10 @@ class ArticleRepository(ExclusionMixin):
         )
 
     def set_account_display_name(self, name: str, display: str) -> bool:
-        """记下公众号在微信上的当前昵称。改了返回 True,没变或读不到返回 False。
+        """记下公众号在绿泡泡上的当前昵称。改了返回 True,没变或读不到返回 False。
 
-        不动 name:它是主键,articles.account_name 是指向它的外键(没有
-        ON UPDATE CASCADE),已导出的 vault markdown 也按它归档。改名只改这一列。
+        不动 name:它是主键,articles.account_name 指向它(没有 ON UPDATE CASCADE),
+        已导出的 vault markdown 也按它归档。
         """
         display = (display or "").strip()
         if not display:
@@ -257,8 +243,7 @@ class ArticleRepository(ExclusionMixin):
         row = self.conn.execute(
             "SELECT display_name FROM accounts WHERE name=?", (name,)
         ).fetchone()
-        # 没这个号(链接导入的占位号就不在订阅列表里)或者昵称没变:不写,
-        # 免得每篇文章都白白翻一次 updated_at
+        # 没这个号或昵称没变:不写,免得每篇文章都白翻一次 updated_at
         if row is None or (row["display_name"] or "") == display:
             return False
         self.conn.execute(
@@ -270,12 +255,9 @@ class ArticleRepository(ExclusionMixin):
     def remove_account_from_list(self, name: str) -> None:
         """仅从订阅列表移除，保留已爬文章。
 
-        不能直接 DELETE 掉 accounts 那一行:articles.account_name 是指向它的外键,
-        删父行、留文章就是一堆孤儿——foreign_key_check 会报出来,之后任何碰这些行
-        的写入都可能直接失败。原来靠 PRAGMA foreign_keys=OFF 硬删,而这个 PRAGMA
-        在事务里是被忽略的:同一连接上只要已有未提交的写,它照样抛 FOREIGN KEY
-        constraint failed。所以有文章的号只打标记(列表查询按 removed=0 过滤,
-        用户看不到它),一篇都没有的才真删,免得表里堆一串隐身的空行。
+        有文章的号只打 removed 标记(列表查询按 removed=0 过滤),不许 DELETE:
+        articles.account_name 是指向它的外键,删父行会留下孤儿;PRAGMA
+        foreign_keys=OFF 在事务里被忽略,绕不过去。一篇都没有的才真删。
         """
         has_articles = self.conn.execute(
             "SELECT 1 FROM articles WHERE account_name=? LIMIT 1", (name,)
@@ -301,65 +283,28 @@ class ArticleRepository(ExclusionMixin):
     ) -> bool:
         """入库 / 更新一篇文章。**被永久排除的身份一律写不进来,返回 False。**
 
-        这是「排除优先」那条不变量落地的地方 —— 发现阶段那次黑名单检查只是早一道
-        (见 `article_identity.prepare_article`),它授权不了一次更晚的写入。判据
-        (`_excluded_clause`)取反拼进**每一条**写语句自己的 WHERE,**包括下面探
-        「是不是首次插入」那一条** —— 少拼一处,被排除的身份就从那一条插进来了,而
-        两条语句的 rowcount 都是 0、看着跟一次正常拒绝一模一样。
+        排除优先:发现阶段的黑名单检查只是早一道,授权不了更晚的写入。判据
+        (`_excluded_clause`)取反拼进每一条写语句自己的 WHERE,包括探「是不是首次
+        插入」那一条。
 
-        `fetch_round` 只在这一篇**首次**落库时才记。
-        **「这一篇是知识库哪一次业务抓取头一回发现的」必须和首次元数据一起落、一起撤。**
-        药丸那句分解靠它分开「这一次新抓到的」和「之前抓到、这一次才补导进来的」,
-        而这件事**只有首次插入这一刻知道答案**:过了这一刻,库里一篇有正文没身份的
-        文章和一篇存量文章长得一模一样,谁也分不出它是刚抓的还是早就在的。所以
+        `fetch_round`(知识库哪一次业务抓取头一回发现它)只在首次落库时记,和首次
+        元数据一起落、一起撤:
+        - 先拿同一组值试插一次,`rowcount == 1` 就是「首次插入且没被排除」的确证。
+        - 不能等正文抓完再补记(正文落库后这一篇不再进采集队列),也不能靠「身份表
+          里没有行」倒推(存量文章、手工导入同样没有行)。
+        - 拿不到批次号就什么都不记:首次来源保持未知,后面也不许有谁替它补。
+        - 身份行用 `INSERT OR IGNORE`,只为容忍外键没开时删文章留下的孤行。
 
-        - 不能等正文抓完再补记。那一步要走网络、会失败、会被退避跳过,而正文一旦
-          落库这一篇后面就再也不进采集队列(`_download` 的 `has_readable_body`
-          那道筛),来源从此永久丢掉。
-        - 也不能靠「身份表里没有行」去倒推「所以是这一次新抓的」。存量文章、手工
-          导入、冻结分支写进来的那些同样没有行,倒推会把它们全算成刚抓到。
+        第二条语句无条件跑,它的 rowcount 才是拒写的判据;它同时兜住试插那条
+        `OR IGNORE` 吞掉的 CHECK / NOT NULL 违反。
 
-        做法是先拿同一组值试着当新行插一次:`rowcount == 1` 就是「首次插入**而且
-        没被排除**」的确证(判据待在写语句自己的 WHERE 里,不在 Python 这边先
-        SELECT 一次问在不在)。首次、且批次号非空,就把身份行一起写掉 —— 父行刚
-        写进去,立即外键是满足的。
+        整篇写入是一个可回滚的单元:先 `SAVEPOINT`,任何一步抛出来就 `ROLLBACK TO`
+        撤掉这一篇再原样上抛 —— 否则调用方逐篇接住异常后,下一篇的 commit 会把
+        「有文章、没来源」的半条提交掉,来源再也补不上。用 savepoint 而不是
+        `rollback()`:调用方事务里别的业务写入不能连带撤掉。不按错误类型分支。
+        自动提交态下进来时,收尾的 `RELEASE` 会把这一篇提交掉(拒写时同理)。
 
-        **拿不到批次号就什么都不记**(不在管道里跑的 CLI 采集、手工导入、冻结分支
-        的写入):留一行空值等于把「不知道」伪装成一个确定的身份。没有证据的首次
-        来源一律保持未知,后面也不许有谁替它补。身份行用 `INSERT OR IGNORE`:它
-        唯一能吞掉的是外键没开着时删文章留下的孤行,那种情况留着旧那一轮也是实话,
-        为它把整轮采集炸掉不值当(外键违反就算带 OR IGNORE 也照旧抛,实测如此)。
-
-        第二条语句照旧无条件跑,它的 rowcount 才是**拒写**的判据(首次插入那次它
-        必然走 `DO UPDATE`、写的是同一组值,纯无害)。它同时是 `OR IGNORE` 的兜底
-        —— `OR IGNORE` 会把 CHECK / NOT NULL 违反一起吞掉(rowcount 同样是 0),
-        靠它才会照旧抛出来。
-
-        **「两条语句在同一个事务里」还不够,得能整篇撤回。** 同一个事务只保证它们
-        不会被**别人**的提交劈开;劈开它们的是**自己这一步抛出来的异常** —— 文章
-        那行已经写进事务,身份那行炸了,调用方(`_download`)逐篇接住异常接着跑下
-        一篇,下一篇成功时的那次 `commit()` 就把这半条一起提交了(用
-        `set_authorizer` 只拒身份表的写就能复现,独立连接看到的末态是
-        `articles=1 / article_fetch_rounds=0`)。而这一篇从此有正文、没来源,重试
-        时 `first` 为假、再也补不上,药丸上永远算「说不清」。
-
-        所以**整篇写入是一个可回滚的单元**:进来先 `SAVEPOINT`,任何一步抛出来就
-        `ROLLBACK TO` 把这一篇撤干净再把异常原样抛上去。用 savepoint 而不是
-        `rollback()`:调用方的事务里可能还躺着别的业务写入(账号最近检查时间、
-        发现记录),整份回滚等于连带撤掉它们。**不按错误类型分支** —— 判据是
-        「这一步没走完」,不是「它报的是哪个错误码」。
-
-        撤回之后下一轮才有机会把这一篇当成真正的首次插入、记下**那一次**的批次,
-        这跟「给任何没有来源的文章补当前批次」是两件事:后者会把存量文章说成这次
-        新抓到的。
-
-        自动提交态下进来时,那句 `SAVEPOINT` 自己开了事务,收尾的 `RELEASE` 因此
-        会把它提交掉(实测)。那正是这一刻该有的末态:这一篇整篇写完了 —— **拒写
-        那一次同理**,事务不会被留在开着的状态(`api._ingest_crawl_article` 那句
-        收尾的 commit 因此只是冗余带)。
-
-        两条不变量各自的事故形态、实测证据和回归清单:排除在
-        `docs/decisions/failure-drop.md`,首次抓取身份在 `docs/decisions/daily.md`。
+        见 `docs/decisions/failure-drop.md`(排除)、`docs/decisions/daily.md`(首次抓取身份)。
         """
         aid = str(blog.get("id") or "").strip()
         if not aid:
@@ -395,8 +340,7 @@ class ArticleRepository(ExclusionMixin):
             wrote = self._write_one_article(aid, values, keys, guard,
                                             fetch_round, blog)
         except BaseException:
-            # 这一步没走完 = 这一篇不算写过。只撤这一篇,调用方同一个事务里别的
-            # 业务写入原样留着;撤完把异常原样抛上去,不吞。
+            # 只撤这一篇(调用方事务里别的写入原样留着),撤完原样上抛,不吞。
             self.conn.execute("ROLLBACK TO SAVEPOINT one_article")
             self.conn.execute("RELEASE SAVEPOINT one_article")
             raise
@@ -406,11 +350,10 @@ class ArticleRepository(ExclusionMixin):
     def _write_one_article(self, aid: str, values: tuple, keys: tuple,
                            guard: str, fetch_round: str,
                            blog: dict[str, Any]) -> bool:
-        """`upsert_article_from_blog` 的写入正文。**只许它在 savepoint 里调。**
+        """`upsert_article_from_blog` 的写入正文。**只许在 savepoint 里调。**
 
-        单独拆出来是为了让「哪些写构成这一篇」有个明确的边界:往这里加语句就是
-        往那个原子单元里加,不会有人不小心把一条写加在 savepoint 外面。**加的那
-        条语句也得带上 `guard`** —— 排除判据的覆盖范围就是这个函数里的全部写。
+        这个函数里的全部写 = 「这一篇」的原子单元 = 排除判据的覆盖范围:
+        往这里加的语句也得带上 `guard`。
         """
         # 探「是不是首次插入」那一条也带 guard:被排除的身份连这一条都不许插进来。
         first = self.conn.execute(
@@ -425,11 +368,9 @@ class ArticleRepository(ExclusionMixin):
                 " VALUES (?, ?)",
                 (aid, round_key),
             )
-        # `INSERT ... SELECT ... WHERE ... ON CONFLICT` —— SQLite 要求带 upsert 的
-        # SELECT 形式必须有 WHERE(消歧义),这里正好就是那道判据。
-        # DO UPDATE 那半也带一遍:冲突的那一行可能正是被排除的身份(删除把 articles
-        # 行连同正文一起删掉,但身份留在 `deleted_articles` 里),不带的话它会被这次
-        # 采集原地改成一条崭新的正常行。
+        # SQLite 要求带 upsert 的 `INSERT ... SELECT` 必须有 WHERE,这里正好是判据。
+        # DO UPDATE 那半也带一遍:冲突的那一行可能正是被排除的身份,不带的话它会
+        # 被这次采集原地改成一条正常行。
         cur = self.conn.execute(
             f"""
             INSERT INTO articles ({_ARTICLE_COLUMNS})
@@ -480,8 +421,8 @@ class ArticleRepository(ExclusionMixin):
         """落一篇正文。**被永久排除的身份一律写不进来,返回 False。**
 
         判据和 `upsert_article_from_blog` 同一份(`_excluded_clause`):正文是抓取
-        链路上**最后**落库的东西,而抓一篇正文要几秒到几十秒 —— 用户完全可能在这
-        中间按下「不再抓取」。只守住元数据那一道的话,正文会以孤儿身份写回来。
+        链路上最后落库的东西,用户可能在抓取中途按下「不再抓取」,只守元数据那
+        一道的话正文会以孤儿身份写回来。
         """
         text = normalize_body_text(raw)
         now = time_now()

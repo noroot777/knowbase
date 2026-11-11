@@ -251,10 +251,8 @@ def _pop_stats(cands: dict) -> dict:
 def _promo_gate(info: dict) -> dict | None:
     """提取阶段已判 hard 软广的,直接否掉,不花 gate 的钱。
 
-    软广稿写的就是「某某产品是什么、怎么用、免费领」,gate 必然判它
-    project_article=true,接着 transcribe 拿全文去拆条目——一篇投放稿要烧掉
-    两次调用,产出的还是污染条目库的广告页。判定在提取阶段顺带做完了
-    (documents.promo_level),这里只是读一个字段。
+    软广稿必然被 gate 判成 project_article=true、再被 transcribe 拆成污染条目库的广告页;
+    判定在提取阶段已经做完(documents.promo_level),这里只读一个字段。
     """
     if (info.get("promo_level") or "") != "hard":
         return None
@@ -304,8 +302,7 @@ def cmd_gate(args) -> int:
     if args.limit:
         todo = todo[: args.limit]
 
-    # 软广先就地否掉:不调 LLM,也就不必逐条落盘(state 是全文件覆盖写、6MB+,
-    # 一条一存太贵),整批记完存一次
+    # 软广先就地否掉:不调 LLM,整批记完存一次(state 是全文件覆盖写,一条一存太贵)
     ads, rest = 0, []
     for p, info in todo:
         gate = _promo_gate(info)
@@ -479,8 +476,8 @@ def cmd_transcribe(args) -> int:
             continue
         if p not in cands:
             continue
-        # 存量补判软广之前 gate 已经放行过一批,那些记录还是 project_article=true;
-        # 这里按当前判定再拦一道,免得拿全文去拆一篇投放稿(transcribe 是最贵的一步)
+        # gate 放行之后才判成软广的记录还是 project_article=true:按当前判定再拦一道
+        # (transcribe 是最贵的一步)
         if cands[p].get("promo_level") == "hard":
             ads += 1
             continue

@@ -60,8 +60,7 @@ def graph_page():
 
 
 # 分类图谱:开源项目 / skill 各一张,由 scripts/wiki/build_catgraph.py 生成。
-# 名字在这里写死成白名单而不是拿 URL 片段去拼文件名:同目录下的 vault 根还放着
-# 别的东西,一个 `/graph/{name}.html` 的写法就把整个 vault 顶层变成可读的了。
+# 名字写死成白名单,不拿 URL 片段去拼文件名:否则整个 vault 顶层都变成可读的了。
 _CATGRAPHS = {"projects": "graph-projects.html", "skills": "graph-skills.html"}
 
 
@@ -135,35 +134,14 @@ if (!MD_OK) document.querySelector('#content div').textContent = MD;
 </script>
 </body></html>"""
 
-# 正文里的尖括号一律按字面文字显示(纯常量、不走 str.format,大括号可以直接写):
-#
-# vault 里文章正文按契约**已经是纯文本** —— RSS 走 `kb/feeds/fetching.py` 的 plain/
-# body_text,公众号走它自己的转换器,两边都把标签剥干净了。所以正文里剩下的
-# `List<T>`、`<dependency>`、`<system-reminder>` 全是作者写在文章里的示例文字,
-# 没有一处是要渲染的标记(实测 2.58 万篇 vault md 里有 39 篇正文带着**代码围栏之外**
-# 的这种示例 —— 38 篇公众号 + 1 篇 RSS,围栏里的 marked 本来就当代码显示;
-# wiki/daily/index 一篇都没有裸 HTML)。
-#
-# 而 marked 默认把它们当原始 HTML 交给 DOMPurify,于是**这些字在阅读页上直接消失**:
-# `<T>` 被当成未知标签吃掉(`Use List<T>` 显示成 `Use List`)、整段只有
-# `<script>alert(1)</script>` 的示例被净化删掉之后正文一片空白。订阅面板的展开阅读
-# 用 textContent 显示,同一篇在那边是完整的 —— 换个阅读入口内容就少一截
-# (2026-10-08 第 3 轮审查实测两种样本)。
-#
-# **不是关掉净化**:DOMPurify 照旧过一遍,这里只改「原始 HTML 怎么渲染」—— html
-# token 转义成字面文字,于是压根没有原始 HTML 送到净化器面前,比原来更严。
-# 代价是正文里真有一段想渲染的 HTML 时也只显示文字,这正是要的:上面那条契约说
-# 它不该存在,而「示例文字静默消失」比「示例文字照显示」坏得多。
-#
-# **只改这一页。** `kb/static/js/core.js` 的 mdHtml 渲染的是模型写的 markdown
-# (问答回答、日报正文)和条目正文,不是剥过标签的文章原文;而且日报出处链接那套
-# 裁决器(`kb/daily_refs.py`)的方言是按它逐位对齐的(`html=True`),动它等于让
-# 那份对齐失效。
-#
-# **可是"收藏此段"落库之前要核的正是这一页会看到的文本**,所以 app 那一侧另有一份
-# **同规则的副本**(`kb/static/js/snip.js` 的 `snipDocRenderer`,挂在一个独立的
-# marked 实例上、不碰全局)—— **下面这三行改一处就要改两处**:只差这一条规则,
-# 图鉴里选中一句跨过 `<strong>` 的话就会核过、落成 origin=doc、点回去 0 个高亮。
+# 正文里的尖括号一律按字面文字显示(纯常量、不走 str.format,大括号可以直接写)。
+# vault 里文章正文按契约已经是纯文本,剩下的 `List<T>`、`<dependency>` 都是作者写的示例文字;
+# 而 marked 默认把它们当原始 HTML 交给 DOMPurify,这些字会在阅读页上直接消失。
+# 不是关掉净化:DOMPurify 照旧过一遍,这里只把 html token 转义成字面文字。
+# 只改这一页:`kb/static/js/core.js` 的 mdHtml 渲染的是模型写的 markdown,而且日报出处链接的
+# 裁决器(`kb/daily_refs.py`)的方言是按它对齐的(`html=True`)。
+# app 那一侧有一份同规则的副本(`kb/static/js/snip.js` 的 `snipDocRenderer`),「收藏此段」
+# 落库前核的正是这一页会看到的文本 —— 下面这三行改一处就要改两处。
 _DOC_LITERAL_JS = r"""
 if (window.marked) marked.use({ renderer: { html(t) {
   // v12 给的是字符串,v13 起给 token 对象;拿错了会抛异常、正文整个空白
@@ -172,14 +150,11 @@ if (window.marked) marked.use({ renderer: { html(t) {
 } } });
 """
 
-# 片段收藏脚本(纯常量、不走 str.format,所以里面可以放心用大括号):
-# 选中正文文字浮出「☆ 收藏此段」;URL 带 #kbq=… 时按 quote+前后文锚点定位高亮。
-# 这一页是脱离 kb-web 也要能用浏览器直接打开的独立产物,所以 CSS 和图标内联。
-# **同一套按钮和高亮在 app 那边由 `kb/static/css/snip.css` + `kb/static/js/snip.js`
-# 提供**(日报、问答、订阅阅读器、图鉴条目共用那一份)—— 色值、圆角、锚点口径
-# 三样改一处就要同步另一处,不然用户点一条收藏回原文就换一套配色,或者这边存下
-# 的锚点那边对不上。下面那两个十六进制对应 base.css 的 `--ink` / `--brand-soft`
-# 与 `--brand-deep`。
+# 片段收藏脚本(纯常量、不走 str.format,里面可以用大括号):选中正文文字浮出「☆ 收藏此段」;
+# URL 带 #kbq=… 时按 quote+前后文锚点定位高亮。这一页要能脱离 kb-web 直接用浏览器打开,
+# 所以 CSS 和图标内联。同一套按钮和高亮在 app 那边由 `kb/static/css/snip.css` +
+# `kb/static/js/snip.js` 提供:色值、圆角、锚点口径改一处就要同步另一处。下面那两个十六进制
+# 对应 base.css 的 `--ink` / `--brand-soft` 与 `--brand-deep`。
 _DOC_SNIP_JS = r"""
 (() => {
   const content = document.getElementById('content');
@@ -592,18 +567,10 @@ _DOC_SNIP_JS = r"""
 """
 
 
-# 正文是嵌进页面内联 <script> 里的,所以 `<` 一律编码成 `\u003c` —— 不是只防
-# `</script>` 那一种写法。HTML 的脚本数据状态里,`<!--` 之后再出现 `<script` 会把
-# 分词器推进「双重转义」:那之后的 `</script>` 只把状态退回一层、**不结束这个
-# script 元素**,于是页面末尾的 `</script></body></html>` 全被当成脚本内容吞掉 ——
-# 整段脚本一行都没执行:`MD` 没定义、上面那个字面 renderer 没注册、正文渲染、纯文本
-# 降级和片段收藏全都没发生,阅读页只剩标题(2026-10-08 第 4 轮审查实测:一篇正文写着
-# `示例开头写 <!-- <script>。` 的纯文本文章,连它后面那个普通段落一起看不见;同一个
-# 开头放进 markdown 代码围栏里照样复现 —— 故障发生在 markdown 解析**之前**,围栏
-# 保护不了 HTML 文档里的内嵌 JSON)。
-#
-# `<` 全编码掉之后分词器再也离不开脚本数据状态,原来那条 `</` 特判被它涵盖;
-# `\u003c` 是合法的 JSON 转义,`JSON.parse` 回来还是同一个字符串,md 一个字节不变。
+# 正文嵌在页面内联 <script> 里,所以 `<` 一律编码成 `<`,不是只防 `</script>` 一种写法:
+# `<!--` 之后再出现 `<script` 会把分词器推进「双重转义」,之后的 `</script>` 不结束这个
+# script 元素,整段脚本都不执行、阅读页只剩标题(markdown 代码围栏也保护不了)。
+# `<` 是合法的 JSON 转义,`JSON.parse` 回来是同一个字符串。
 def _script_json(value: str) -> str:
     return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
 
@@ -644,13 +611,8 @@ def doc_page(doc_path: str):
         if row["url"]:
             # url 来自被索引的外部内容,只放行 http(s):javascript: 之类点一下就执行
             safe = row["url"] if re.match(r"^https?://", row["url"], re.I) else "#"
-            # **这一行不许写来源的名字。** 这页最早只有公众号文章,文案就写死成了
-            # 「绿泡泡原文」—— 而 vault 里现在有九个原始来源,于是一条 GitHub
-            # Trending 的 RSS 条目在阅读页上也写着「绿泡泡原文」,点过去是 github.com
-            # (2026-10-17 实测,用户在日报的译文抽屉里撞见)。按来源分支写几套文案
-            # 是在这儿**再立一份来源名口径**(人话标签那份在 `kb.daily._SOURCE_LABEL`),
-            # 下一个新来源照样会漏。站内另外两个入口本来就只写「原文」
-            # (`index.html` 的 `reader-src`、订阅阅读器的「打开原文」),这里跟上。
+            # 这一行不许写来源的名字:vault 里有多个原始来源,按来源写文案等于再立一份
+            # 来源名口径(人话标签在 `kb.daily._SOURCE_LABEL`)。站内各入口都只写「原文」。
             meta_parts.append(
                 f'<a href="{html_mod.escape(safe)}" target="_blank" rel="noopener">原文{_EXT_ARROW}</a>'
             )
@@ -660,8 +622,8 @@ def doc_page(doc_path: str):
 
     md_json = _script_json(body)
     path_json = _script_json(doc_path)
-    # **按整份 text 算,不按上面剥掉 frontmatter 之后那一份**:后端落库前是对着
-    # 盘上那一整个文件算的,少剥一行都对不上(两头都过 `scanner.body_version`)。
+    # 按整份 text 算,不按上面剥掉 frontmatter 之后那一份:后端落库前是对着盘上那一整个
+    # 文件算的(两头都过 `scanner.body_version`)。
     version_json = _script_json(body_version(text))
     return HTMLResponse(
         _DOC_TMPL.format(

@@ -1,16 +1,10 @@
 # -*- coding: utf-8 -*-
 """日报那一轮怎么驱动同步管道:等它空出来、起一轮、盯到收尾、给出成绩单。
 
-从 `kb/daily_run.py` 拆出来(单文件 700 行上限)。**整段逐符号搬过来,一个字没改**
-——除了多出来的 `progress` 这一格(见 `_sync_round`)。那边剩下的是"一轮日报的编排"
-(设置、定时账本、起跑、收尾),这边只答"跑一轮管道怎么跑"。
-
-**搬动也搬走了打桩的落点**:`_wait_idle` 现在是本模块的全局名,`_sync_round` 解析
-的也是本模块那一份 —— 回归要打桩就得写 `patch.object(daily_sync, '_wait_idle', ...)`。
-`daily_run` **故意不把 `_wait_idle` 再 import 回去**:re-import 只会让
-`patch.object(daily_run, '_wait_idle', ...)` 看着成立、而桩**静默穿不过去**(CLAUDE.md
-「搬代码要逐符号对过原文」那条)。`_sync_round` 反过来必须 import 回去:`_run` 按
-模块全局名调它,而 `patch('kb.daily_run._sync_round')` 要换的正是那一处。
+`kb/daily_run.py` 管一轮日报的编排,这边只答「跑一轮管道怎么跑」。
+`_wait_idle` 是本模块的全局名,`_sync_round` 解析的是本模块那一份:`daily_run` 故意不把
+它再 import 回去(那边多一个同名引用,替换它影响不到这里)。`_sync_round` 反过来必须
+import 回 `daily_run`:`_run` 按那边的模块全局名调它。
 
 硬约束见 `docs/decisions/sync-schedule.md`。
 """
@@ -41,24 +35,18 @@ def _sync_round(stages: list[str], crawl_filter: dict | None, label: str,
                 batch: str = '', progress=None) -> dict:
     """跑一轮管道并等它结束,返回这一轮在成绩单上的那条记录。
 
-    `channel` 只是成绩单上的身份:抓取那一段按通道一轮一个,入库那一段是全库的
-    一次、不属于任何通道(空串)。判红只看 `stages` 里点名的那几个阶段。
+    `channel` 只是成绩单上的身份(入库那一段不属于任何通道,空串)。判红只看 `stages`
+    里点名的那几个阶段。
 
-    `batch` 原样传给 `start_pipeline`:带着它的几轮算同一个业务批次,每一轮收尾
-    都由结果存储层把整批合并着落盘。**这里不再自己攒结果** —— 账本由 `_end_run`
-    喂,所以"没亲眼看到自己那一轮收尾"的那一档(被下一轮挤出记录)照样进账,
-    不像这个函数还得去 `run_result` 找回来。
+    `batch` 原样传给 `start_pipeline`:带着它的几轮算同一个业务批次,整批的合并落盘由
+    结果存储层(`_end_run`)做,这里不自己攒结果。
 
-    `halted` 是"要不要半路收手"的判据,默认 `_halting`(停止 + 超预算都算)。
-    入库那一段传的是**只认用户停止**的那一份:超预算的本意是"别再抓了,拿已经
-    抓到的内容出报",而不入库的话这一轮抓回来的东西连 `daily.generate` 都查不到
-    (它取材自 kb.db 的 documents),那正好把它要保的东西丢了。
+    `halted` 是「要不要半路收手」的判据,默认 `_halting`(停止 + 超预算都算)。入库那一段
+    传只认用户停止的那一份:超预算的本意是「拿已经抓到的内容出报」,不入库的话
+    `daily.generate` 查不到它们。
 
-    `progress` 是这一轮的进度写到**哪一格**,默认写日报自己那格(`_set`)。出报
-    之后那一段传的是 `daily_state.library_progress` —— 它跑在日报的结论已经落下
-    之后,写同一格就是把一份**根本没出来**的日报改写成「同步中」,而前端只在
-    `phase === 'failed'` 时留失败横幅,于是报成「日报已生成」(审查 R1;那边还有
-    一道冻结守卫兜底,见 `daily_state._set`)。
+    `progress` 是这一轮的进度写到哪一格,默认日报自己那格(`_set`)。出报之后那一段传
+    `daily_state.library_progress`:写日报那格会把已经落下的结论改写成「同步中」。
     """
     from kb import pipeline as pl
 
@@ -69,11 +57,8 @@ def _sync_round(stages: list[str], crawl_filter: dict | None, label: str,
     if not _wait_idle(min(deadline, time.monotonic() + WAIT_BUSY), halted):
         entry.update(status='skipped', detail='同步管道一直被占用,本轮跳过')
         return entry
-    # **收下真实原因再报**(口径同 `pipeline_api` / `intake_api` 那三处):没起跑有
-    # 两种,而「被其它任务占用」只覆盖一种 —— 另一种是这一轮的持久化边界落不下来
-    # (数据目录写不进去,见 `pipeline.start_pipeline` 的 `refused`)。日报把它也说成
-    # 占用的后果是**每一段各劝一次「等一下」**:各来源那几轮加入库那一轮都报等待,
-    # 而那一档等不好(得去看磁盘和权限),真实原因只留在管道日志里。
+    # 收下真实原因再报:没起跑不只「被其它任务占用」一种,另一种是持久化边界落不下来
+    # (见 `pipeline.start_pipeline` 的 `refused`),那一档等不好。
     why: list[str] = []
     run = pl.start_pipeline(stages, crawl_filter=crawl_filter, batch=batch,
                             refused=why)
@@ -89,14 +74,10 @@ def _sync_round(stages: list[str], crawl_filter: dict | None, label: str,
     if halted():
         pl.request_stop(run)
     progress('sync', f'{label}:同步中')
-    # 只认 run id 相同的快照。两秒一跳的轮询里,我们那一轮跑完、另一项同步
-    # 马上接手全局管道是完全可能的:只看 running 的话看到的是连绵不断的 True,
-    # 既不知道已经换人,还会把别人的阶段结果当成自己这一轮的成绩单。
-    #
-    # `mine` 只装**终态**(自己那一轮 running 已经放下的那份快照)。中途快照不算:
-    # 那时阶段还是 running/pending,拿它数 error 一个都数不出来,于是"被接替"和
-    # "跑完了还全是绿的"长得一模一样——报成功却没有任何证据。被接替的那条路统一
-    # 去问管道按 id 留的收尾记录。
+    # 只认 run id 相同的快照:我们那一轮跑完、另一项同步马上接手是可能的,只看 running
+    # 会把别人的阶段结果当成自己的成绩单。
+    # `mine` 只装终态(自己那一轮 running 已经放下的那份快照):中途快照数不出 error。
+    # 被接替的那条路去问管道按 id 留的收尾记录。
     mine: dict | None = None
     over = False
     while True:
@@ -108,13 +89,11 @@ def _sync_round(stages: list[str], crawl_filter: dict | None, label: str,
             break
         stage = snapshot.get('current_stage') or ''
         detail = (snapshot['stages'].get(stage) or {}).get('detail') or ''
-        # **两秒一跳的那种进度 `quiet=True`**:进日志的话同一句话每两秒刷一行,
-        # 60 行的日志当场只剩这一个阶段。
+        # 两秒一跳的进度 `quiet=True`:否则同一句话每两秒往日志里刷一行。
         progress('sync', f'{label}:{detail}' if detail else f'{label}:同步中',
                  quiet=True)
-        # `over` 这个一次性开关**不能省**:原来靠 `not _halting()` 兼任"只说一次",
-        # 而入库那一段的 `halted` 不认超预算 —— 没有它的话,超时之后每两秒就会
-        # 重新 request_stop 一次、日志里刷同一行。
+        # `over` 这个一次性开关不能省:入库那一段的 `halted` 不认超预算,没有它超时
+        # 之后每两秒会重新 request_stop 一次。
         if not over and time.monotonic() > deadline and not halted():
             over = True
             _log(f'{label}:超出时间预算,请求停止后直接生成日报')
@@ -129,23 +108,15 @@ def _sync_round(stages: list[str], crawl_filter: dict | None, label: str,
     if mine is None:
         mine = pl.run_result(run)
     if mine is None:
-        # 连收尾记录都没有(被更多轮挤出去了)。**这一档不许算成功**:我们既没
-        # 看到 run-1 的任何阶段状态,也不知道它是跑完了、失败了还是被停的,写
-        # 一句"同步完成"等于拿一份没人证明过的结果去记账(2026-09-30 第 3 轮
-        # 审查实测)。如实记未知,日报照样生成——素材是库里已有的那些,不因为
-        # 一个通道的结果查不到就整轮不出。
+        # 连收尾记录都没有(被更多轮挤出去了)。这一档不许算成功:如实记未知,日报
+        # 照样生成(素材是库里已有的那些)。
         entry.update(status='unknown',
                      detail='没拿到这一轮的同步结果(管道已被下一轮运行接替),'
                             '成败未知')
         _log(f'{label}:{entry["detail"]}')
         return entry
-    # 只看这一轮请求了的那几个阶段:没选中的阶段一开跑就落 skipped(见
-    # `pipeline.start_pipeline`),全收进来的话每一轮都要多报几句"条目化/
-    # wiki 未执行"。
-    # skipped / stopped = 这个阶段该做的事一件没做,**不能跟着算成功**。
-    # 2026-09-30 实测:51 个大V账号全都缺 X 通道配置,crawl 因此整个落 skipped
-    # (「待配置 51 个」),而只数 error 的话那一轮 social 通道报的是绿色的
-    # 「同步完成」,"一条都没抓到"这件事连同原因一起看不见。判据在 `_grade`。
+    # 只看这一轮请求了的那几个阶段(没选中的阶段一开跑就落 skipped)。
+    # skipped / stopped = 这个阶段该做的事一件没做,不能跟着算成功。判据在 `_grade`。
     status, detail = _grade([(name, mine['stages'].get(name)) for name in stages])
     entry.update(status=status, detail=detail)
     _log(f'{label}:{entry["detail"]}')
@@ -153,10 +124,8 @@ def _sync_round(stages: list[str], crawl_filter: dict | None, label: str,
 
 
 # ── 日报那一轮的同步:各来源同时跑,一轮管道 ────────────────────────────────────
-# 原来是「每个来源各借一次管道,再借一次跑入库」(N+1 轮,来源一个接一个)。各来源同时跑
-# 之后整段同步就是**一轮**:抓取 → 导出各路并行,入库处理排在那道门后面(`pipeline_sources`)。
-# 「生成日报」不是管道阶段,所以这一轮**入库处理一走完就交卷**:没等的那几路还在后台跑完、
-# 照常记账,日报不等它们(它们的新内容本来也赶不上这一份)。
+# 抓取 → 导出各路并行,入库处理排在那道门后面(`pipeline_sources`)。「生成日报」不是
+# 管道阶段,所以入库处理一走完就交卷:没等的那几路在后台跑完、照常记账,日报不等它们。
 
 #: 这几步的结论落定了(不再是 pending / running)。
 _SETTLED = ('ok', 'error', 'skipped', 'stopped')
@@ -192,12 +161,11 @@ def _bad(cells: list[tuple[str, dict | None]]) -> list[str]:
 
 
 def _grade(cells: list[tuple[str, dict | None]]) -> tuple[str, str]:
-    """成绩单上一项的 (status, detail)。**只有每一步都明确成了才是 ok**,口径只有这一份。
+    """成绩单上一项的 (status, detail)。只有每一步都明确成了才是 ok,口径只有这一份。
 
-    error 最要紧;**没落定的**(pending / running,或者压根没有那一格)念「结果未知」——
-    日报是在入库处理一走完就交卷的,那一刻慢来源还在跑,`_end_run` 还没把半截的那几步补成
-    error,只排除坏的和跳过的话,半成品会被评成「同步完成」;skipped / stopped 是这一步该做
-    的事一件没做,也不算成。
+    error 最要紧;没落定的(pending / running,或者没有那一格)记「结果未知」—— 日报在
+    入库处理一走完就交卷,那一刻慢来源还在跑,半成品不许评成「同步完成」;
+    skipped / stopped 是这一步该做的事一件没做,也不算成。
     """
     bad = _bad(cells)
     open_ = [name for name, c in cells
@@ -212,7 +180,7 @@ def _grade(cells: list[tuple[str, dict | None]]) -> tuple[str, str]:
 
 def _source_entry(channel: str, label: str, fetch: list[str], results: dict,
                   late: bool) -> dict:
-    """一个来源在成绩单上那一条:**读它自己那一格结果账**,不读几路合在一起的卡片。"""
+    """一个来源在成绩单上那一条:读它自己那一格结果账,不读几路合在一起的卡片。"""
     cells = [(name, (results.get(name) or {}).get(channel)) for name in fetch]
     entry = {'channel': channel, 'label': label}
     bad = _bad(cells)
@@ -233,10 +201,10 @@ def _sync_sources(channels: list[str], crawl_filter: dict, labels: dict[str, str
     """日报那一轮的整段同步(各来源同时 抓取 → 导出,再入库处理),返回成绩单那几条:
     每个来源一条,入库那一条排最后。
 
-    **超出时间预算**(`deadline`)= 别再等没跑完的来源了:还在抓的那几路提前结束、那道门
-    打开,入库处理接着走 —— 「今天的日报没出来」比「少了一个来源」严重得多。入库处理自己
-    另有保底预算(`digest_budget`,从它开跑算起),超了才停这一轮(新导出的文件不进索引,
-    日报就取不到它们,所以它不跟着来源那份预算一起被砍)。用户按的停止随时停整轮。
+    超出时间预算(`deadline`)= 别再等没跑完的来源了:还在抓的那几路提前结束、那道门
+    打开,入库处理接着走。入库处理自己另有保底预算(`digest_budget`,从它开跑算起),
+    超了才停这一轮(新导出的文件不进索引,日报就取不到它们,所以它不跟着来源那份预算
+    一起被砍)。用户按的停止随时停整轮。
     """
     from kb import pipeline as pl
     from kb import pipeline_flow as flow
@@ -270,9 +238,8 @@ def _sync_sources(channels: list[str], crawl_filter: dict, labels: dict[str, str
             break
         owner, plan = _owner_of(run, batch)
         if _digest_done(plan, snapshot, digest):
-            # 入库处理走完了;没等的那几路还在后台跑。**快照要在看到「走完了」之后再取一次**:
-            # 上面那份是看计划之前拍的,入库那几步的终态(含异常时补的 error,见
-            # `pipeline._run_pipeline`)在离开那一组之前才落下,旧那份里可能还是 pending
+            # 入库处理走完了;没等的那几路还在后台跑。快照要在看到「走完了」之后再取
+            # 一次:入库那几步的终态在离开那一组之前才落下,上面那份里可能还是 pending
             again = pl.get_state()
             early = again if again.get('run_id') == run else snapshot
             break

@@ -1,15 +1,8 @@
 # -*- coding: utf-8 -*-
 """注进 X 时间线页面的那几段 JS —— 收集器、复位、滚动、页面状态。
 
-从 `x_browser` 拆出来的(那边顶着 700 行硬上限)。拆的面是「**它是不是跑在页面里
-的代码**」:这边四个常量全是要交给 `page.eval` 的字符串,`x_browser` 那边才是
-Python 这一侧的判据和流程。**选这个面而不是选那一族判据**,是因为这几段是稳定的
-数据、而且全仓**一条桩都没有**(只被读:`x_browser._STATE_JS` 一类);判据那边正
-相反 —— 回归在 `x_browser._entry` / `_select` 上打桩,搬走就拦不住了(名字带的是
-绑定不是引用),而且那几个函数还在频繁改。
-
-`x_browser` 里**按旧位置再导出一次**,全仓回归里那些 `x_browser._COLLECT_JS` /
-`_STATE_JS` 的指向照旧成立。
+这里只放交给 `page.eval` 的字符串常量;Python 这一侧的判据和流程在 `x_browser`,
+它按原名再导出这几个常量。
 """
 
 from __future__ import annotations
@@ -17,13 +10,10 @@ from __future__ import annotations
 from kb.feeds import x_account, x_post
 from kb.feeds.x_page_state import STATE_JS
 
-# 页面里的收集器:挂在 window 上跨多次 eval 累积,因为虚拟列表会把滚过去的
-# 节点回收掉 —— 滚完再统一取就只剩最后一屏。按推文 id 去重。
-#
-# **`items` 的顺序就是推文在时间线上出现的顺序**,这件事下面 `_old_enough` 要用:
-# Map 记插入顺序,而首次插入发生在这条推文第一次出现在 DOM 里的时候;对已有 key
-# 再 `set` 不会改变它的位置。所以「连续几条」问的是页面顺序,不是时间排序 ——
-# 按时间排序的话,三条不相邻的旧转推会被拼成一条"连续的老尾巴"。
+# 页面里的收集器:挂在 window 上跨多次 eval 累积(虚拟列表会回收滚过去的节点,滚完再取
+# 只剩最后一屏)。按推文 id 去重。
+# `items` 的顺序就是推文在时间线上出现的顺序,`x_browser._old_enough` 依赖它:Map 记插入
+# 顺序,对已有 key 再 `set` 不改变位置。
 _COLLECT_JS = r'''
 (() => {
 ''' + x_post.TEXT_JS + r'''

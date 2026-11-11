@@ -47,16 +47,10 @@ _CITE_RE = re.compile(r"\[(\d+)\]")
 def linkify_citations(answer: str, refs: list[dict]) -> str:
     """把正文里的 `[n]` 换成指向来源文章的 Obsidian 内部链接。
 
-    网页端是在渲染时把 `[n]` 替换成 docA 链接的(chat.js),存盘的是模型原文,
-    所以笔记里正文的 `[n]` 一直是纯文本——只有末尾「## 引用」列表能点。
-
-    **必须用 markdown 链接形式,不能用双链**:wikilink 的 alias 不允许出现
-    方括号(Obsidian 官方把 `[`/`]` 列为会让链接失效的字符),`[[路径|[1]]]`
-    会被解析器吃掉;去掉方括号写成 `[[路径|1]]` 又会让连着的几个引用糊成
-    「123」,认不出边界。`[\\[1\\]](路径.md)` 显示成 `[1]`、点得动,而且
-    文本里没有连续的 `[[`,不会被 wikilink 扫描误吞。
-    路径整体 URL 编码(空格→%20,括号→%28/%29),否则路径里的 `)` 会把
-    markdown 链接提前截断——vault 里的文件名带括号很常见。
+    必须用 markdown 链接形式,不能用双链:wikilink 的 alias 不允许出现方括号,
+    `[[路径|[1]]]` 会失效,去掉方括号又会让连着的几个引用糊在一起。`[\\[1\\]](路径.md)`
+    显示成 `[1]`、点得动,文本里也没有连续的 `[[`。
+    路径整体 URL 编码(空格→%20,括号→%28/%29),否则路径里的 `)` 会把链接提前截断。
     """
     by_n: dict[str, dict] = {}
     for r in refs:
@@ -189,11 +183,9 @@ def _save_qa(conn, cid: int | None, q: str, answer: str, refs: list, plan: dict,
              model: str) -> tuple[int, int, int]:
     """一轮问答落库:新会话则建会话,写 user + assistant 两行并提交。
 
-    回 `(会话 id, 提问那条消息 id, 回答那条消息 id)`。**两个消息 id 是要往
-    `done` 帧里带的**:页面上那两条气泡靠它们证明「我已经在库里了」,片段收藏
-    的归属核验也认它(见 `kb/web/favorites_api.py` 的 `_chat_message_id`)。
-    只回会话 id 的话,客户端只能拿「当前是哪个对话」当归属 —— 而那在流提前
-    结束时会指向一个从来没有这句话的会话。
+    回 `(会话 id, 提问那条消息 id, 回答那条消息 id)`。两个消息 id 要带进 `done` 帧:
+    气泡靠它们证明「已经在库里了」,片段收藏的归属核验也认它
+    (见 `kb/web/favorites_api.py` 的 `_chat_message_id`)。
     """
     now = _now()
     if cid is None:
@@ -251,22 +243,18 @@ def api_ask(body: AskRequest):
 def api_ask_stream(body: AskRequest):
     """流式问答(NDJSON,每行一帧)。前端据此边收边显示、可随时停止。
 
-    帧类型:progress*(agent 研究进度,可为 0 条)→ meta(plan+refs+model)→
-    若干 delta(text)→ done(conversation_id+refs)。出错发 error 帧且不落库(同非流式失败行为)。客户端断开(用户点停止)→ finally 里
-    stream.close() 把 GeneratorExit 穿透到 llm.chat_stream 关闭底层流,后端生成随之停止,
-    半截回答一律不落库。会话不存在的 404 在开始流之前校验,能正常返回。
+    帧类型:progress*(agent 研究进度,可为 0 条)→ meta(plan+refs+model)→ 若干 delta(text)→
+    done(conversation_id+refs)。出错发 error 帧且不落库。客户端断开(用户点停止)→ finally 里
+    stream.close() 把 GeneratorExit 穿透到 llm.chat_stream 关闭底层流,半截回答一律不落库。
+    会话不存在的 404 在开始流之前校验。
     """
     q = body.query.strip()
     if not q:
         raise HTTPException(400, "问题不能为空")
     model = body.model or llm.get_default_model()
-    # **这条连接会跨线程**:本函数在一个线程池线程里开它,而 StreamingResponse 对
-    # 同步生成器是 `iterate_in_threadpool` —— 每一次 next() 各自从线程池借一个线程,
-    # 借到哪个看当时谁空着。agent 研究要十几秒,期间别的请求(页面每两秒一次的
-    # 状态轮询)把原来那个线程占走,收尾的 `_save_qa` 就落在另一个线程上,默认的
-    # 同线程检查当场抛 ProgrammingError:流被砍断(浏览器只报一句 network error),
-    # 这一轮也没落库。各次 next() 是一个接一个 await 的、从不并发,所以要放开的
-    # 只是「必须同一个线程」这道检查,不是互斥。
+    # 这条连接会跨线程:StreamingResponse 对同步生成器每次 next() 各从线程池借一个线程,
+    # 收尾的 `_save_qa` 可能落在另一个线程上,默认的同线程检查会抛 ProgrammingError。
+    # 各次 next() 从不并发,所以放开的只是「必须同一个线程」这道检查,不是互斥。
     conn = store.connect(check_same_thread=False)
     try:
         history = _load_history(conn, body.conversation_id)   # 404 在开流前抛,干净
@@ -304,10 +292,8 @@ def api_ask_stream(body: AskRequest):
                 conn, body.conversation_id, q, answer, refs, plan, model)
             for r in refs:
                 r["vault"] = vault_name()
-            # **`done` 帧是「这一轮已经在库里了」唯一的凭证**,所以把那两条消息
-            # 的 id 一起带回去:页面拿它给气泡打身份,片段收藏把它发回来由
-            # `favorites_api._chat_message_id` 再核一次。正常 EOF 替代不了这一帧
-            # (传输提前结束时也是正常 EOF,而那一轮一个字都没落库)。
+            # `done` 帧是「这一轮已经在库里了」唯一的凭证,带上那两条消息的 id。正常 EOF
+            # 替代不了这一帧(传输提前结束时也是正常 EOF,而那一轮没落库)。
             yield frame(type="done", conversation_id=cid, refs=refs,
                         user_message_id=uid, message_id=aid)
         finally:

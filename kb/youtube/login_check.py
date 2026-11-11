@@ -1,17 +1,15 @@
 # -*- coding: utf-8 -*-
-"""「检查登录态」那一次**真连**:便宜的就绪判断(`readiness`)、两步检查(`check` / `_check`)、
+"""「检查登录态」那一次真连:便宜的就绪判断(`readiness`)、两步检查(`check` / `_check`)、
 结论旁边那条并列提醒(`_noticed`)。说明和硬约束见 `kb/youtube/login.py` 的模块说明。
 
-从 `login.py` 拆出来只因为那份到了行数上限。**名字照旧从 `login` 取**(`login.check` /
-`login.readiness`):调用方和打桩都认那儿。所以这里对 `login` 的每一次引用都走**属性查找**、
-而且是**函数里**才 import —— 模块顶上 import 的话,谁先 import 这一份就会撞上循环导入;
-直接引名字的话,打在 `login.installed` / `login.readiness` 上的桩就对这里失效了。
+名字从 `login` 取(`login.check` / `login.readiness`)。这里对 `login` 的引用一律在函数里
+import、走属性查找:模块顶上 import 会循环导入,直接引名字会让打在 `login.*` 上的桩失效。
 """
 from kb.youtube.diagnosis import CAPPED, COOKIES, excerpt, heard, witnessed
 
 
 def readiness(settings) -> dict:
-    """便宜的那一道:只看 yt-dlp 在不在、浏览器目录在不在。**不代表登录态有效。**"""
+    """便宜的那一道:只看 yt-dlp 在不在、浏览器目录在不在。不代表登录态有效。"""
     from kb.youtube import login, toolchain
     from kb.youtube.settings import of
     spec = of(settings)['cookies_browser']
@@ -29,10 +27,8 @@ def readiness(settings) -> dict:
 def check(settings, deadline=None) -> dict:
     """真连一次。两步:先列频道(不需要登录态),再取单条视频元数据(bot 墙在这一步)。
 
-    **整次检查一本诊断账**(`diagnosis.heard`):每一步的原话在 `media.run` 的完成边界
-    就记下了,所以**哪一步失败都抹不掉前面那一步说过的话** —— 列频道时明说「读不出
-    cookie」、随后 probe 普通超时的那一轮,原先只按后一条异常出结论,面板上只剩
-    「yt-dlp 报了一个没能归类的错误」,先前那条铁证一个字都没有(审查实测)。
+    整次检查一本诊断账(`diagnosis.heard`):每一步的原话在 `media.run` 的完成边界就记下,
+    后一步失败抹不掉前一步说过的话。
     """
     from kb.youtube import login
     from kb.youtube.settings import of
@@ -43,30 +39,25 @@ def check(settings, deadline=None) -> dict:
 
 
 def _noticed(result: dict, ledger, spec: str) -> dict:
-    """把这一次检查里工具说过的话并列挂在结论旁边。**成功和失败同一个出口。**
+    """把这一次检查里工具说过的话并列挂在结论旁边。成功和失败同一个出口。
 
-    分档照旧在**完整文本**上算(账上那几份一个字都没裁过),然后和结论并列显示:
-    取到了元数据那一轮 `ready` 仍是 `True`、`code` 仍是 `metadata_ok`,只多一条
-    `warning` —— 把它升级成「登录态无效」是另一头的错,人刚刚明明取到了元数据。
-    失败那一轮同理只是**并列**:`code` 还是那次失败自己的档,不许被先前那条警告顶掉
-    (两件事可以同时成立,而「这一步为什么没成」是人要先知道的那一件)。
-    **只认 YouTube 那个上游说的**:本机工具的报错不进这套判据(`diagnosis.witnessed`)。
-    (`heard` / `witnessed` 从 `diagnosis` 直接引进来 —— 那一层不认识 `login`,没有环。)
-    **`detail` 不许盖掉失败自己的原文**:那一份是人唯一的线索,警告另挂一行。
+    分档在完整文本上算,然后和结论并列:成功那一轮 `ready` / `code` 不变,只多一条
+    `warning`;失败那一轮 `code` 还是那次失败自己的档,不许被先前的警告顶掉。
+    只认 YouTube 那个上游说的(`diagnosis.witnessed`)。`detail` 不许盖掉失败自己的原文,
+    警告另挂一行。
     """
     from kb.youtube import login
 
     said = witnessed(ledger)
-    # **按档压,不按结论整条关**(`beside` / `MUTED`):和这次结论冲突的那一档不并列说,
-    # 别的档照旧说 —— 那是前一步说过的话唯一的出口。
+    # 按档压,不按结论整条关(`beside` / `MUTED`):和这次结论冲突的那一档不并列说,别的档照旧说。
     flagged = login.beside(result.get('code', ''), ' | '.join(said)) if said else ''
     wording = login.caution(flagged, spec)
-    # 这一次**实际用的**是哪一份 cookie 库:从账上读(见 `arguments`),不事后再准备一次
-    # 看「现在钉不钉得住」。同一段里几次调用说的是同一句话,按原话去重、不堆 N 遍。
+    # 这一次实际用的是哪一份 cookie 库:从账上读(见 `arguments`),不事后再准备一次。
+    # 同一句话按原话去重。
     unpinned = list(dict.fromkeys(witnessed(ledger, COOKIES)))
     if unpinned:
-        # **并列,不互相顶掉。** 两件事可以同时成立,而且下一步不一样(一个去钥匙串放行,
-        # 一个换浏览器或点名 profile)。只有这一条时它就是这次并列警告的档。
+        # 并列,不互相顶掉:两件事可以同时成立,下一步也不一样。只有这一条时它就是这次
+        # 并列警告的档。
         flagged = flagged if wording else login.UNPINNED
         wording = ' '.join(filter(None, [wording, login.cautioned(login.UNPINNED, spec)]))
     if not wording:
@@ -78,7 +69,7 @@ def _noticed(result: dict, ledger, spec: str) -> dict:
 
 
 def _check(settings, deadline, spec) -> dict:
-    """真连那两步本身。**结论由 `check` 统一配上这一次的诊断**,所以这儿只管判这一步。"""
+    """真连那两步本身。结论由 `check` 统一配上这一次的诊断,这儿只管判这一步。"""
     import time
 
     from kb.feeds import registry as reg
@@ -96,9 +87,8 @@ def _check(settings, deadline, spec) -> dict:
     try:
         listed = media.channel_videos(source, settings, deadline, lambda: False, limit=1)
     except Exception as error:
-        # 列频道这一步**本来不需要登录态**(实测裸跑可通),所以它失败时有把握的只有两档:
-        # 「cookie 读不出来」和「出口撞上机器人验证」—— 两者都和这一步本身对得上。
-        # 其余一律算连不上,不拿它冒充「没登录」:那会把人送去反复登录,而问题在另一头。
+        # 列频道这一步本来不需要登录态,所以它失败时只认和这一步对得上的那几档(见下面的
+        # 白名单);其余一律算连不上,不拿它冒充「没登录」(那会把人送去反复登录)。
         code = login.coded(error)
         # 本机上限那一档照旧说它自己(说成「连不上」会让人去查网络)。
         code = code if code in ('cookie_unreadable', 'bot_wall', 'rate_limited', CAPPED) else 'unreachable'
@@ -116,9 +106,8 @@ def _check(settings, deadline, spec) -> dict:
         code = login.coded(error)
         return {'ready': False, 'code': code, 'browser': spec, 'checked': True,
                 'message': login.describe(code, spec), 'detail': login.evidence(error)}
-    # `confirmed` 和 `ready` 是两件事:ready=「这一轮没撞上任何已知故障」,
-    # confirmed=「那份登录态被证实有效」。后者我们现在拿不到证据,就如实报 False ——
-    # 面板按它显示中性而不是绿色结论。
-    # `confirmed` 和 `ready` 是两件事,见上面那段注释;这一份的警告由 `check` 配上。
+    # `confirmed` 和 `ready` 是两件事:ready=「这一轮没撞上任何已知故障」,confirmed=「那份
+    # 登录态被证实有效」。后者拿不到证据,如实报 False,面板按它显示中性而不是绿色结论。
+    # 这一份的警告由 `check` 配上。
     return {'ready': True, 'confirmed': False, 'code': 'metadata_ok', 'browser': spec,
             'checked': True, 'message': login.describe('metadata_ok', spec)}

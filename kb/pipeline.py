@@ -1,13 +1,9 @@
 # -*- coding: utf-8 -*-
 """数据管道编排:抓取 → 导出 → 索引 → 提取 → 条目化 → wiki,一键串行跑。
 
-本模块只管「谁先谁后」与对外门面;拆分如下:
-    kb.pipeline_state   运行状态、阶段进度、日志
-    kb.pipeline_stages  各阶段的实际实现
-    kb.pipeline_retry   失败项重试链
-
-Web 层统一 `from kb import pipeline as pl` 调用,所以这里把三个模块里
-对外要用的名字重新导出,拆分对调用方透明。
+本模块只管「谁先谁后」与对外门面:运行状态在 `kb.pipeline_state`,各阶段的实现在
+`kb.pipeline_stages`,失败项重试链在 `kb.pipeline_retry`。Web 层统一
+`from kb import pipeline as pl`,所以对外要用的名字都在这里重新导出。
 """
 
 from __future__ import annotations
@@ -69,12 +65,10 @@ from kb.pipeline_state import (
     run_result,
 )
 
-# 批次层:同一个业务轮里的几轮管道合并着发布(`pipeline_batch`,从
-# `pipeline_state` 拆出来只因为行数上限)。`kb.daily_run` 照旧只认本模块这三个名字。
+# 批次层:同一个业务轮里的几轮管道合并着发布(`pipeline_batch`)。
+# `kb.daily_run` 只认本模块这几个名字。
 from kb.pipeline_batch import PublishRefused, batch_live, batch_note, close_batch, open_batch
-# 历史清单标「这一行就是此刻屏幕上那份结果」过的是它(只认可信身份、一个字的内容都
-# 不比)。**没绕 `pipeline_state` 再导出一次** —— 那份文件正贴着 700 行上限,而门面
-# 本来就是对外那一层。
+# 历史清单标「这一行就是此刻屏幕上那份结果」过的是它(只认可信身份,不比内容)。
 from kb.pipeline_persist import same_event
 
 # 失败明细里「用户已经处理掉」的那几条(`pipeline_failures`):真正的删除在采集器
@@ -85,7 +79,7 @@ from kb.pipeline_failures import (
     strip_state as strip_failure_state,
 )
 
-# 对外门面:Web 层只 import 本模块,不直接碰拆出去的几个子模块
+# 对外门面:Web 层只 import 本模块。
 __all__ = [
     "STAGES",
     "crawl_channels",
@@ -141,10 +135,9 @@ CUT_EXPORT = "本类型提前结束，这次没导出"
 def _sources(stages: list[str], crawl_filter: dict | None, owner: str):
     """抓取 + 导出,按来源那一层(类型节点)跑。
 
-    多来源各来源同时跑(`pipeline_sources`),返回那一组 —— 编排层在全库那几步之前
-    `wait_gate`、收尾之前 `join`。**只有一个来源时走老路**(返回 None):
-    `_run_crawl(crawl_filter)` / `_run_export(crawl_filter)` 原样各调一次,既有回归
-    钉着这两个入口和它们的参数;这里只在两步之间多问一句「这一类跳过/提前结束了没有」。
+    多来源各来源同时跑(`pipeline_sources`),返回那一组(编排层在全库那几步之前
+    `wait_gate`、收尾之前 `join`)。只有一个来源时返回 None:`_run_crawl` / `_run_export`
+    各调一次,两步之间多问一句「这一类跳过/提前结束了没有」。
     """
     scopes = crawl_channels(crawl_filter)
     if len(scopes) > 1:
@@ -171,11 +164,9 @@ def _one_source_inline(stages: list[str], crawl_filter: dict | None, owner: str,
                 _run_crawl(crawl_filter)
             except NoEvidence as exc:
                 # 抓取那道闸拦住了(这一轮在账本上登记不上,见
-                # `fetch_rounds.open_round`)。**抛要照抛** —— 后面的导出阶段才是
-                # 真会往 vault 落文章的那一步;但原因要先写进阶段卡片,不然用户
-                # 只看到收尾补的那句「流程中断,未完成」(`_end_run` 只改
-                # pending/running 的卡片,所以这张 error 不会被它盖掉),而这道
-                # 闸的全部代价都押在「误报看得见」上。
+                # `fetch_rounds.open_round`)。照抛(不能让后面的导出往 vault 落文章),
+                # 但原因要先写进阶段卡片:`_end_run` 只改 pending/running 的卡片,
+                # 不会盖掉这张 error。
                 _stage("crawl", "error", str(exc))
                 _log(f"抓取没有起跑:{exc}")
                 raise
@@ -191,7 +182,7 @@ def _one_source_inline(stages: list[str], crawl_filter: dict | None, owner: str,
 def _run_pipeline(stages: list[str], crawl_filter: dict | None = None,
                   owner: str = "") -> None:
     """按类型往下跑。`owner` 是这一轮带着的那份类型计划(`pipeline_flow.begin`),
-    空串 = 没有计划,一律照常跑(既有调用方和回归都不传它)。"""
+    空串 = 没有计划,一律照常跑。"""
     pre_thread = None
     sources, gated, group = None, False, None
     failed: BaseException | None = None
@@ -267,10 +258,9 @@ def _run_pipeline(stages: list[str], crawl_filter: dict | None = None,
         failed = exc
         raise
     finally:
-        # 各来源那几路和存量提取都还可能在写库:**全都跑完才许宣布空闲**,停止和意外
-        # 异常也一样。没等的那几路的导出在这一刻才开始(`Lanes.join` 先宣布全库那几步
-        # 走完了)。全库最后那一组**先收尾**:日报等的是「入库处理走完了」,不是没等的
-        # 那几路也跑完。
+        # 各来源那几路和存量提取都还可能在写库:全都跑完才许宣布空闲,停止和意外异常
+        # 也一样。全库最后那一组先收尾:日报等的是「入库处理走完了」,不是没等的那
+        # 几路也跑完(它们的导出在 `Lanes.join` 这一刻才开始)。
         if failed is not None:
             _settle_broken(failed)
         if group is not None:
@@ -281,9 +271,9 @@ def _run_pipeline(stages: list[str], crawl_filter: dict | None = None,
             pre_thread.join()
         flow.leave_running(owner)
         _keep_flow(owner)
-        # 手动同步那份计划随这一轮收尾作废;日报那一份由日报那一批自己收(owner 是批次)
-        # —— 除非日报已经交卷、这一批是等这一轮收尾才关的(`close_batch`):那就由这一轮收。
-        # 判据在收尾**之前**取:收尾那一刻起下一轮就可以起跑、换掉 run id。
+        # 手动同步那份计划随这一轮收尾作废;日报那一份由日报那一批自己收(owner 是
+        # 批次),除非这一批是等这一轮收尾才关的(`close_batch`):那就由这一轮收。
+        # 判据在收尾之前取:收尾那一刻起下一轮就可以起跑、换掉 run id。
         mine = bool(owner) and owner == _state.get("run_id")
         batch = bool(owner) and owner == _state.get("batch")
         _end_run()
@@ -292,11 +282,11 @@ def _run_pipeline(stages: list[str], crawl_filter: dict | None = None,
 
 
 def _settle_broken(exc: BaseException) -> None:
-    """全库那几步半路抛了:**离开那一组之前**把还没落定的几步记成中断。
+    """全库那几步半路抛了:离开那一组之前把还没落定的几步记成中断。
 
-    离开那一组 = 计划里记「走完了」,日报据此交卷 —— 可后面还要等慢来源跑完(`join`),
-    `_end_run` 把 pending / running 补成 error 是在那之后。不先落下的话,日报读到的是
-    「提取 pending」,评成了「同步完成」。来源那几步不碰:它们还在各自的线程上跑。
+    离开那一组 = 计划里记「走完了」,日报据此交卷;而 `_end_run` 把 pending / running
+    补成 error 要等慢来源 `join` 之后。不先落下的话,日报读到「提取 pending」会评成
+    「同步完成」。来源那几步不碰:它们还在各自的线程上跑。
     """
     why = f"流程中断，未完成 · {type(exc).__name__}: {exc}"
     for name in STAGES:
@@ -308,10 +298,9 @@ def _settle_broken(exc: BaseException) -> None:
 def _pre_worked(stats: dict) -> bool:
     """存量那一遍有没有真做过事(提取成了、失败了、或者判出了空正文)。
 
-    **只答「做过几篇活」,专给上面那句「存量已提取 N 篇,等索引后做增量」用** ——
-    那是一句进度展示,队列压根没读出来(`blocked`)时**必须判 False**,不然这句
-    pending 会把 `_extract_pass` 已经发布的那条 error 当场盖掉。
-    「有没有已经发生的事实」是另一个问题,问 `extract_told`,两者不许混用。
+    只答「做过几篇活」,专给「存量已提取 N 篇,等索引后做增量」那句进度用:队列没读
+    出来(`blocked`)时必须判 False,否则这句 pending 会盖掉 `_extract_pass` 已经发布
+    的 error。「有没有已经发生的事实」问 `extract_told`,两者不许混用。
     """
     return stats["ok"] + len(stats["failed_paths"]) + len(stats["empty_paths"]) \
         + len(stats["no_text_paths"]) > 0
@@ -324,10 +313,9 @@ def _group_of(stage: str) -> str:
 def _skip_step(stage: str, pre_thread, ex_stats: dict, why: str) -> None:
     """这一类被跳过 / 提前结束了,它的这一步不跑。
 
-    **提取那一步例外**:存量那一遍是抓取期间并行跑的,早已留下了结论 —— 要照实
-    收进卡片(`_finish_extract_stage`),不能一句「没跑」把它盖掉。跳过只是不再做
-    增量那一遍。判据是 `extract_told`(「留下过什么」)而不是 `_pre_worked`
-    (「做过几篇活」):队列压根没读出来那一档一篇都没经手、却已经红了。
+    提取那一步例外:存量那一遍在抓取期间已经跑过,它留下的结论要照实收进卡片
+    (`_finish_extract_stage`),跳过只是不再做增量那一遍。判据是 `extract_told`
+    (「留下过什么」)而不是 `_pre_worked`:队列没读出来那一档一篇都没经手、却已经红了。
     """
     if stage == "extract" and pre_thread:
         pre_thread.join()
@@ -338,14 +326,11 @@ def _skip_step(stage: str, pre_thread, ex_stats: dict, why: str) -> None:
 
 
 def _settle_skipped(stage: str, why: str) -> None:
-    """这一步没跑,照实写一句「跳过」—— **但已经发布过的红不许被它盖掉**。
+    """这一步没跑,照实写一句「跳过」—— 但已经发布过的红不许被它盖掉。
 
-    跳过 / 提前结束是**意图**,只管还没做的那部分;已经发生的失败是**事实**,
-    两件事正交,拿意图改写事实就是静默丢结论:页面上只剩「已跳过」,那条红只在
-    日志里(审查实测:抓取期间先点「入库处理 本次跳过」,随后存量提取那边队列
-    读失败发布了 error,收尾把它刷成 skipped,历史那一轮也只剩「已跳过」)。
-    这道守卫是**整个编排层**的兜底,不是给提取那一步开的特例 —— 阶段卡片每轮
-    起跑时重置(`start_pipeline` 那份 `stages`),所以这里看到的红只会是这一轮的。
+    跳过 / 提前结束是意图,只管还没做的那部分;已经发生的失败是事实。这道守卫是整个
+    编排层的兜底,不只给提取那一步:阶段卡片每轮起跑时重置,这里看到的红只会是这
+    一轮的。
     """
     if (_state["stages"].get(stage) or {}).get("status") == "error":
         return
@@ -355,8 +340,8 @@ def _settle_skipped(stage: str, why: str) -> None:
 def _keep_flow(owner: str) -> None:
     """把这一轮的类型计划抄进 `_state`,随这一轮一起落盘(面板翻历史时还看得到)。
 
-    带上这一轮的 run id:前端只认 `flow.run == run_id` 的那一份(上一轮的残留、
-    或者别人那份计划都对不上)。**这一步不许抛** —— 它只是展示,收尾那一笔才要紧。
+    带上这一轮的 run id:前端只认 `flow.run == run_id` 的那一份。这一步不许抛 ——
+    它只是展示,收尾那一笔才要紧。
     """
     try:
         told = flow.record(owner)
@@ -368,26 +353,15 @@ def _keep_flow(owner: str) -> None:
 def start_pipeline(stages: list[str] | None = None,
                    crawl_filter: dict | None = None, batch: str = "",
                    refused: list[str] | None = None) -> str:
-    """启动管道线程。返回这一轮的 run id;没起跑返回空串(照旧可以当布尔用)。
+    """启动管道线程。返回这一轮的 run id(让调用方原子地拿到「我起的是哪一轮」,事后再读
+    状态读回来的可能是别人的);没起跑返回空串。
 
-    crawl_filter 见 _run_crawl:限定来源目标 + 时间段的范围抓取;
-    同时抓几个来源时来源列表在 channels 里(见 crawl_channels)。
-
-    `batch` 是 `pipeline_batch.open_batch()` 发的身份:带着它的几轮运行算同一个
-    业务批次,**每一轮收尾都把整批的汇总写进「最近一次运行」**(见
-    `pipeline_batch._publish_in_batch`)。这里设进 `_state` 而不是事后再标,是因为
-    一轮运行完全可能比调用方的下一跳还快 —— 事后标就赶不上它的收尾了。
-
-    返回 id 而不是 True,是为了让调用方**原子地**拿到"我起的是哪一轮":
-    事后再去读状态的话,我们那一轮可能已经跑完、另一项同步已经接替,读回来
-    的就是别人的身份(见 `pipeline_state.request_stop` 的说明)。
-
-    **没起跑有两种,要说给用户听的话传一个 `refused` 列表进来收原因**:管道已在跑,
-    或者这一轮的持久化边界落不下来(数据目录写不进去,见 `mark_open`)。后者照着报
-    「管道已在运行中」就是把一个要动手的故障说成「等一下再点」。
-    原因**收在调用方自己的列表里,不放模块变量**:两个窗口同时点同步时,「刚才那次
-    为什么没起」只有自己这一次的调用答得准,放全局会被另一次的结论盖掉。
-    不关心原因的调用方(定时同步、日报、来源页那几条)照旧什么都不传。
+    - `crawl_filter`:限定来源目标 + 时间段的范围抓取(见 `_run_crawl`);同时抓几个来源时
+      来源列表在 channels 里(见 `crawl_channels`)。
+    - `batch`:`pipeline_batch.open_batch()` 发的身份,带着它的几轮算同一个业务批次。起跑
+      时就设进 `_state`,不事后再标(一轮运行可能比调用方的下一跳还快)。
+    - `refused`:没起跑有两种(管道已在跑,或这一轮的持久化边界落不下来,见 `mark_open`),
+      要把原因说给用户听就传一个列表进来收 —— 不放模块变量。
     """
     wanted = [s for s in (stages or list(STAGES)) if s in STAGES]
     crawl_filter = deepcopy(crawl_filter or {})
@@ -403,11 +377,9 @@ def start_pipeline(stages: list[str] | None = None,
     with _lock:
         if _state["running"]:
             return no("管道已在运行中")
-        # **先占住这一轮的持久化边界,占不住就什么都不改。** 两份终态是收尾时才写的,
-        # 都写失败那一档磁盘上一个字都不会留下这一轮:剩下的两份旧副本彼此一致,而
-        # 标记那一笔也没落上 —— 恢复把上一轮当成最新、重试去抓上一轮的范围(理由在
-        # `pipeline_open`)。顺序是「先落边界、再认这一轮」:反过来的话拒绝起跑得把
-        # 下面那一堆字段挨个撤回去,撤漏一个就是下一轮带着上一轮的范围。
+        # 先占住这一轮的持久化边界,占不住就什么都不改(理由在 `pipeline_open`)。
+        # 顺序是「先落边界、再认这一轮」:反过来的话拒绝起跑得把下面那堆字段挨个
+        # 撤回去,撤漏一个就是下一轮带着上一轮的范围。
         begun = {"run_id": new_run_id(), "seq_gen": _SEQ_GEN,
                  "started_at": _now(), "run_kind": "sync"}
         planned = [s for s in STAGES if s in wanted]
@@ -422,27 +394,24 @@ def start_pipeline(stages: list[str] | None = None,
             "stop_requested": False, "stopped": False,
             "finished_at": "",
             "crawl_filter": crawl_filter,
-            # 常规同步的导出范围就是抓取范围。**显式写一份、不靠"没设过"兜底**:
-            # 这是进程内的常驻状态,上一轮如果是重试,里面躺着的是那一轮的导出范围
-            # —— 不覆盖的话这一轮的落盘会把它原样带走,下一次重试就按一份跟这一轮
-            # 毫无关系的范围去导出。
+            # 常规同步的导出范围就是抓取范围。显式写一份、不靠「没设过」兜底:
+            # 上一轮如果是重试,这里躺着的是那一轮的导出范围,下一次重试会按它导出。
             "export_filter": deepcopy(crawl_filter),
-            # 这一轮属于哪个业务批次(`run_kind` 不在这里写:它在上面那个 `begun`
-            # 里,`mark_open` 要带着它)。
+            # 这一轮属于哪个业务批次(`run_kind` 在上面那个 `begun` 里,`mark_open`
+            # 要带着它)。
             "batch": batch,
             "planned_stages": planned,
             "stages": {s: {"status": "pending" if s in wanted else "skipped",
                            "detail": ""} for s in STAGES},
-            # 上一轮的结果账不许留在内存里跨到这一轮(`_end_run` 收尾时往 `_state`
-            # 存了一份,见那边)。显式清空、不靠"没设过"兜底:留着就是拿上一轮
-            # 「公众号已经成了」去抵这一轮的欠账。
+            # 上一轮的结果账不许跨到这一轮(`_end_run` 收尾时往 `_state` 存了一份):
+            # 显式清空,留着就是拿上一轮的成功去抵这一轮的欠账。
             "results": {},
             # 类型计划那份留档同理(`_keep_flow` 收尾时才写)。
             "flow": None,
         })
     # 类型计划在锁外建(要问一次采集器注册表拿名字)。日报那一批的几轮共用一份。
-    # **建不出来也照常起跑**:`running` 已经占上了,在这里抛出去就再没有谁去收尾,
-    # 管道从此一直「运行中」。没有计划只是少了跳过 / 提前结束那几颗按钮。
+    # 建不出来也照常起跑:`running` 已经占上了,在这里抛出去就没有谁去收尾,管道
+    # 从此一直「运行中」。没有计划只是少了跳过 / 提前结束那几颗按钮。
     try:
         owner = flow.begin(run_id, batch, planned, crawl_filter)
     except Exception as e:                            # noqa: BLE001 - 见上
@@ -454,42 +423,31 @@ def start_pipeline(stages: list[str] | None = None,
 
 
 # ── 定时同步 ────────────────────────────────────────────────────────────────────
-# 只剩一条:日报那一份(`kb.daily_run.tick`,设置存 `data/daily_report.json`)。
+# 只有一条:日报那一份(`kb.daily_run.tick`,设置存 `data/daily_report.json`)。
 # 调度线程跟随 kb-web 进程存活;kb-web 不在跑时到点不会触发(无守护进程)。
 #
-# **另外两条都拆掉了,别再往回加**(来由与代价写在
-# `docs/decisions/sync-schedule.md`):管道是单例,几份各自到点的定时撞在一起,
-# 先到的那个把后到的挤成「跳过」,而面板上两边都显示正常。
-# - 我的订阅页头那颗「定时同步」(原来读 `data/pipeline_schedule.json`):它独有的
-#   只有 projects + wiki,手动路径本来就带;那份配置文件现在是**纯存量**,
-#   没有任何地方读它。
-# - 每类订阅按自己的间隔自动同步(原 `kb.feeds.schedule`):订阅内容现在跟着日报
-#   那一轮进库(`daily_run.tick` 的同步范围),手动同步照旧随时可用。
+# 别再往回加别的定时(见 `docs/decisions/sync-schedule.md`):管道是单例,几份各自
+# 到点的定时撞在一起,先到的把后到的挤成「跳过」,而面板上两边都显示正常。
+# `data/pipeline_schedule.json` 是纯存量,没有任何地方读它。
 
 _sched_started = False
 
 
 def _scheduler_tick() -> None:
     from kb import daily_run
-    # 日报自己会依次占用管道跑每个通道,一轮要几十分钟。**这道守卫留着** ——
-    # 它现在挡的是"上一轮还在跑,30 秒后这一跳又把 `tick` 叫进去";`tick` 自己也
-    # 判,所以这里是冗余带,而冗余带的用处正是不把这件事押在它那一处上。
+    # 日报自己会依次占用管道跑每个通道,一轮要几十分钟。这道守卫挡的是「上一轮还在
+    # 跑,30 秒后这一跳又把 `tick` 叫进去」;`tick` 自己也判,这里是冗余带,别删。
     if daily_run.is_running():
         return
     _isolated('日报定时', daily_run.tick)
 
 
 def _isolated(what: str, task) -> bool:
-    """跑一条定时任务,**它的异常留在这一跳里**,并留下可诊断的原因。
+    """跑一条定时任务,它的异常留在这一跳里,并留下可诊断的原因;没预料到的异常一律按
+    「这一跳失败」处理,说一句、返回 False(没起跑)。
 
-    读不出配置那一族(`ScheduleUnreadable`)在任务里面已经各自处理过(跳过 + 留
-    原因);到这里的是**没预料到的**那些 —— 一律按"这一跳失败"处理,说一句、
-    返回 False(没起跑)。
-
-    **剩一条定时了也不许把它摘掉。** 外面那层 `_scheduler_loop` 只有一个
-    `except Exception: pass`:异常从这里抛出去就是**一句话都不留**,而定时从此不再
-    触发、面板上却一切正常(实测形态:把那份配置写成非 UTF-8 字节,
-    `UnicodeDecodeError` 直接穿过去)。「线程没死」不等于「这条任务还在跑」。
+    不许把这一层摘掉:外面 `_scheduler_loop` 只有一个 `except Exception: pass`,异常从
+    这里抛出去就一句话都不留,定时从此不再触发而面板上一切正常。
     """
     try:
         return bool(task())

@@ -24,13 +24,10 @@ CANDIDATES_PER_LEG = 50   # 每路召回数,融合后再截断
 # vec0 的 KNN 本来就是全表暴力扫,k 放大只多付堆维护成本,几乎不影响耗时。
 KNN_K_FILTERED = 4000
 
-# soft 软广的降权系数。hard 是直接抛弃,soft 保留但往后排——那一档是厂商通稿、
-# 带返利链接的推荐,信息通常还有用,只是不该压在中立内容前面。
-#
-# RRF 的分数全挤在一个窄带里(rank r 得 1/(60+1+r)),所以乘一个系数约等于
-# 平移名次:降权后大致相当于往后挪 `(1/w - 1) * (RRF_K + 1)` 名。w=0.85 时
-# 约 11 名——同分的中立文章能排到它前面,但一篇高度相关的 soft 不会被赶出
-# top-10。要调松紧改这一个数,别去动 RRF_K(那会改掉两路融合的量纲)。
+# soft 软广的降权系数。hard 是直接抛弃,soft 保留但往后排。
+# RRF 的分数挤在一个窄带里,乘系数约等于往后挪 `(1/w - 1) * (RRF_K + 1)` 名(w=0.85 约
+# 11 名):同分的中立文章排到它前面,高度相关的 soft 不会被赶出 top-10。要调松紧改这
+# 一个数,别去动 RRF_K(那会改掉两路融合的量纲)。
 SOFT_PROMO_WEIGHT = 0.85
 
 
@@ -49,12 +46,9 @@ class Hit:
     # 有效软广档位(""/soft;hard 默认已被挡掉)。给前端打标记用,口径见
     # store.promo_level_sql——衍生条目按 url 继承原文的判定。
     promo_level: str = ""
-    # **建索引那一刻这份文件的指纹**(`documents.content_hash`)。`best_chunk` 是
-    # 那一刻切下来的,所以「卡片上这一截是从哪一份正文里来的」只有这个数说得清:
-    # 收藏那一头据它判断盘上此刻那一份还是不是同一份(`kb/web/common.py` 的
-    # `indexed_doc_version`)。少了它,接口只能拿「响应这一刻读盘」的版本号冒充
-    # 展示语料的身份,而那个数对一截旧 chunk 必然"相等"(审查实测:改稿后不重建
-    # 索引再打开搜索,收藏成功、点回去高亮改稿新写的那一节)。
+    # 建索引那一刻这份文件的指纹(`documents.content_hash`):`best_chunk` 是那一刻切下来
+    # 的,收藏那一头据它判断盘上此刻那一份还是不是同一份(`kb/web/common.py` 的
+    # `indexed_doc_version`)。不许拿响应时读盘的版本号代替。
     content_hash: str = ""
 
 
@@ -206,9 +200,8 @@ def search(
         if p not in doc_best or s > doc_best[p][0]:
             doc_best[p] = (s, cid)
 
-    # soft 降权必须在截断 top_k **之前**做:排完再降只是在这 k 篇里换位置,
-    # 一篇被压下去的 soft 仍然占着名额,排在 k+1 的中立文章永远补不上来。
-    # 降完的分数就是 Hit.score:报原分的话,列表里会出现下面一条分数更高。
+    # soft 降权必须在截断 top_k 之前做:排完再降,被压下去的 soft 仍占着名额,k+1 的
+    # 中立文章补不上来。降完的分数就是 Hit.score。
     levels = effective_promo_levels(conn, list(doc_best))
     scored = {p: (s * (SOFT_PROMO_WEIGHT if levels.get(p) == "soft" else 1.0), cid)
               for p, (s, cid) in doc_best.items()}

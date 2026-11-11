@@ -1,31 +1,16 @@
 # -*- coding: utf-8 -*-
-"""勾了好几个来源时,**各来源同时跑**:每个来源一条线程,各自 抓取 → 导出。
+"""勾了好几个来源时,各来源同时跑:每个来源一条线程,各自 抓取 → 导出。
+只有一个来源时走 `pipeline._run_pipeline` 那条老路。
 
-一个来源的两步挨在一起跑完(「跳过这一类」「结束本类型」要这样才说得清),来源与来源
-之间不再排队 —— 串着跑的时候一轮的来源段是各段耗时相加(公众号限速停顿、X 一页页加载、
-YouTube 等模型回复,47–68 分钟),同时跑之后取最长那一路。只有一个来源时那条老路一行不动
-(`pipeline._run_pipeline`,既有回归钉着它递给 `_run_crawl` / `_run_export` 的参数)。
-
-**全库那几步前面有一道门**(`Lanes.wait_gate`):入库处理要等所有来源跑完 —— 新导出的
-文件不进索引,日报就取不到它们。门开着等的时候面板上那一行写着在等谁,用户可以点
-「不等了，继续」(`pipeline_flow.request(..., "go")`):没跑完的那几路照常跑完、照常记账,
-只是这一轮的入库和日报不等它;它们的**导出挪到全库那几步之后**(`Lanes.hold`)—— 订阅
-那几类的导出整段攥着维护锁,跟入库处理抢锁的话索引最坏要干等十几分钟。整轮收尾之前
-等所有来源都跑完(`Lanes.join`):管道是单例,没跑完的那一路还在写库,不许宣布空闲。
-
-**归属按线程认**(`pipeline_lanes`):每条来源线程进门时绑上自己的通道,阶段卡片的分段、
-结果账、日志都据此知道一句话是谁说的。
-
-**账本那几笔的先后照旧**(`fetch_rounds`):开轮在前、空回执其次、各来源的回执并进
-来、**所有来源都走完之后**才记「交完了」。开轮那道闸拦住时照样抛,而且抛在空回执之前
-—— 那一轮压根没起跑,不许先落一张「确定 0 条」的回执。开轮在主线程上做(各路起跑之前),
-所以那道闸抛出去的异常照旧穿到编排层。
-
-**没跑的那一段也要建账,但不交覆盖范围**(`_settle`):跳过的、被停掉没轮到的、
-提前结束没导出的那几格记成 `skipped` / `stopped`,当日账本把它们按「没执行过」
-读(`pipeline_retry.stage_ran`)—— 零覆盖,旧欠账原样留着。**一格都不建是错的**:
-没有自己那一格时折账退回整步那张合并卡片,而只要别的来源都成了,那张卡片就是绿的,
-没跑的这个来源的旧失败会被它结清。
+- 全库那几步前面有一道门(`Lanes.wait_gate`):入库要等所有来源跑完。用户点「不等了」
+  之后,没跑完的几路照常跑完、照常记账,但导出挪到全库那几步之后(`Lanes.hold`,
+  免得抢维护锁)。整轮收尾之前必须等所有来源跑完(`Lanes.join`):管道是单例,不许
+  在还有一路写库时宣布空闲。
+- 归属按线程认(`pipeline_lanes`):每条来源线程进门时绑上自己的通道。
+- 账本的先后(`fetch_rounds`):开轮 → 空回执 → 各来源回执 → 所有来源走完才记
+  「交完了」。开轮在主线程上做,闸拦住时抛在空回执之前。
+- 没跑的那一段也要建账,但不交覆盖范围(`_settle`):记成 `skipped` / `stopped`,旧
+  欠账原样留着。一格都不建的话折账退回整步那张合并卡片,旧失败会被它结清。
 
 硬约束在 `docs/decisions/sync-flow.md` 第一节。
 """
@@ -50,12 +35,8 @@ CUT_REST = "这一类提前结束，这一步没跑"
 
 
 def _settle(stage: str, scope: dict, collector, status: str, detail: str) -> None:
-    """这个来源这一步**没跑**:记它自己那一段,建一格账,不交覆盖范围。
-
-    建账要算一次计划范围(可能读订阅库,见 `pipeline_results.planned_targets`),读不
-    出来就只记那一段 —— 折账退回整步卡片,而这一段本身就是 skipped/stopped,不会
-    让那张卡片变绿。
-    """
+    """这个来源这一步没跑:记它自己那一段,建一格账,不交覆盖范围。建账读不出计划
+    范围时只记那一段。"""
     label = _channel_label(collector) if collector is not None else _scope_label(scope)
     with stage_segment(stage, label):
         if collector is not None:
@@ -70,7 +51,7 @@ def _settle(stage: str, scope: dict, collector, status: str, detail: str) -> Non
 
 
 def _collector(scope: dict):
-    """取这个来源的采集器,**整条路上每个来源只取一次**(理由在 `pipeline_stages._one_channel`)。"""
+    """取这个来源的采集器,整条路上每个来源只取一次(理由在 `pipeline_stages._one_channel`)。"""
     try:
         return active_collector(scope["channel"]), None
     except Exception as e:                             # noqa: BLE001 - 记成它自己那一段
@@ -78,22 +59,15 @@ def _collector(scope: dict):
 
 
 def _broken(stage: str, scope: dict, label: str, detail: str) -> None:
-    """这个来源这一步没起得来:合并卡片上记它那一段,**结果账上也记它自己那一格**。
-
-    只记前一样的话,同步中心按类型点开它时找不到它自己的结论 —— 那张合并卡片是几个
-    来源合起来的,不许拿来念某一个 —— 失败的来源就这么没了下文(`results.failed`)。
-    """
+    """这个来源这一步没起得来:合并卡片上记它那一段,结果账上也要记它自己那一格。"""
     with stage_segment(stage, label):
         _stage(stage, "error", detail)
     results.failed(stage, scope["channel"], scope.get("accounts"), detail)
 
 
 def _guarded(stage: str, scope: dict, collector, run) -> None:
-    """跑这个来源的这一步;炸了记成它自己那一段的失败,别把后面的来源一起带走。
-
-    隔离的范围同 `pipeline_stages._per_channel`:建账、执行、汇报一步都不露在外面。
-    建账那一下(`results.channel_run` 进门)就炸的,自己那一格还没建 —— 由 `_broken` 补上。
-    """
+    """跑这个来源的这一步;炸了记成它自己那一段的失败,不带走后面的来源。隔离范围同
+    `pipeline_stages._per_channel`;建账那一下就炸的由 `_broken` 补上那一格。"""
     try:
         with stage_segment(stage, _channel_label(collector)):
             try:
@@ -116,7 +90,7 @@ def _one_source(scope: dict, collector, steps: list[str], filters: dict, run: "L
         _settle("crawl", scope, collector, "skipped", CUT_REST)
     elif "crawl" in steps:
         def _fetch(c, s: dict):
-            """**采集器报的覆盖范围要原样交上去**(见 `pipeline_stages._one_channel`)。"""
+            """采集器报的覆盖范围要原样交上去(见 `pipeline_stages._one_channel`)。"""
             _log(f"采集通道: {_channel_label(c)}")
             return c.fetch(FetchScope(
                 targets=tuple(s["accounts"]),
@@ -162,7 +136,7 @@ class Lanes:
       (同单来源那条路)。
     - `wait_gate`:全库那几步开跑之前调。等所有来源跑完;用户点了「不等了」、或者整轮
       被停,就不等了 —— 那一刻还没跑完的几路记成「这一轮不等」(`late`)。
-    - `join`:收尾之前**一定要调**(放在 `finally` 里)。先宣布全库那几步走完了(没等的
+    - `join`:收尾之前一定要调(放在 `finally` 里)。先宣布全库那几步走完了(没等的
       那几路这才开始导出),再等所有来源跑完,最后才记账本那一笔「交完了」。
     """
 
@@ -181,12 +155,8 @@ class Lanes:
         self._lock = threading.Lock()
 
     def start(self) -> None:
-        """**账本上的这一轮等真有来源进门时才开**:一个来源都没跑(全被跳过、或者起跑时
-        已经被停)的那一轮不是一次抓取,开了就是凭空多出一次「确定 0 条」的抓取。
-
-        采集器**整条路上每个来源只取一次,按来源顺序在主线程上取**(理由在
-        `pipeline_stages._one_channel`;放进各路线程里取的话谁先谁后就说不准了)。
-        """
+        """账本上的这一轮等真有来源进门时才开(一个来源都没跑的不算一次抓取)。
+        采集器每个来源只取一次,按来源顺序在主线程上取。"""
         if not self.steps:
             return
         scopes = crawl_channels(self.crawl_filter)
@@ -212,9 +182,8 @@ class Lanes:
         try:
             _open(self.steps, self.key, self.seg)
         except Exception as exc:
-            # 这一轮没起跑(卡片上的原因 `_open` 已经写了);进了门的几个来源也要在卡住的
-            # 那一步留下自己那一格,不然点开它是一片空白。后面那一步压根没轮到,不替它
-            # 编结论(前端念成「结果未知」)
+            # 这一轮没起跑:进了门的来源也要在卡住的那一步留下自己那一格;后面那一步
+            # 没轮到,不替它编结论。
             for scope, node in entered:
                 results.failed(self.steps[0], scope["channel"], scope.get("accounts"),
                                f"这一轮没有起跑:{exc}")
@@ -234,12 +203,8 @@ class Lanes:
             self.threads.append((node, thread))
 
     def _abort(self, rest: list, exc: BaseException) -> None:
-        """起到一半起不动了(线程开不出来):**已经起跑的那几路要等它们跑完才许往外抛**。
-
-        句柄还没交给编排层,它的 `finally` 里没有 `join` 可调 —— 直接抛出去的话这一轮
-        当场宣布空闲,而已经起跑的那几路还在写库、写进度,跟下一轮搅在一起。没起来的
-        那几路各留一格「没起跑」(不替它编结论),这一轮不记「交完了」。
-        """
+        """起到一半起不动了:已经起跑的那几路要等它们跑完才许往外抛(编排层还没拿到
+        句柄,没人替它 `join`)。没起来的各留一格「没起跑」,这一轮不记「交完了」。"""
         self.broken = True
         for scope, node in rest:
             results.failed(self.steps[0], scope["channel"], scope.get("accounts"),
@@ -276,24 +241,18 @@ class Lanes:
                 break
             time.sleep(0.5)
         with self._lock:
-            # **还没跑完的一律算没等,已经在导出的也一样。** 「进了导出这一步」证明不了
-            # 「这一轮的入库看得到它的文件」:订阅那几类的导出先补正文、翻译(网络和模型,
-            # 可能好几分钟),最后才拿维护锁写 vault —— 索引可以先拿到锁扫完。拿不准就往
-            # 「没等它」那边记:误记顶多日报里多一句「没等它」,漏记是那几篇静默缺席
+            # 还没跑完的一律算没等,已经在导出的也一样(进了导出证明不了这一轮的入库
+            # 看得到它的文件)。拿不准就往「没等它」记:漏记是静默缺席。
             late = [] if _state.get("stop_requested") else self.running()
             self.late.update(late)
         if late:
-            # 门打开那一刻还在跑的几路:照常跑完、照常记账,导出挪到全库那几步之后
             names = "、".join(flow.label_of(self.owner, n) for n in late)
             _log(f"这一轮不等 {names}：它照常跑完、照常记账，新内容进下一轮入库")
         flow.gate(self.owner, "go" if late else "open", late)
 
     def hold(self, node: str) -> bool:
-        """这一路要开始导出了。没等它的那一路要等全库那几步走完;返回 False = 等的期间整轮被停了。
-
-        「这一路算不算被不等」在 `_lock` 里读:门正好在这一刻打开时,要么它已经开始导出
-        (照常导完 —— 它照样被记成没等,理由在 `wait_gate`),要么导出挪到全库那几步之后。
-        """
+        """这一路要开始导出了:没等它的那一路要等全库那几步走完。返回 False = 等的
+        期间整轮被停了。「算不算被不等」在 `_lock` 里读。"""
         with self._lock:
             if node not in self.late:
                 return True
@@ -313,8 +272,7 @@ class Lanes:
         for _, thread in self.threads:
             thread.join()
         if self.opened and "export" in self.steps and not self.broken:
-            # 「交完了」只在每一路都走完(含被停掉的那一档)之后记,理由在
-            # `fetch_rounds.note_end`;有一路的异常穿出了隔离的那一轮不记,留成「不可确认」。
+            # 「交完了」只在每一路都走完之后记;有异常穿出隔离的那一轮不记,留成「不可确认」。
             fetch_rounds.note_end(self.key, self.seg)
 
 

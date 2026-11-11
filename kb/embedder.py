@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
 """Embedding 抽象:检索层只面对 embed_texts / embed_query 两个函数。
 
-**硬约束在 `docs/decisions/embedding.md` 第一节 —— 改这块之前先读那一份。**
+硬约束在 `docs/decisions/embedding.md` 第一节,改这块之前先读那一份。
 
-当前实现是本地 bge-m3(sentence-transformers),**跑在子进程里**——模型一旦碰过
-MPS,那笔显存在本进程内就再也收不回来了,原委见 kb/embed_worker.py。子进程的
-起停由 kb/embed_pool.py 管,这里只负责把结果翻译成调用方要的形状。
+当前实现是本地 bge-m3(sentence-transformers),跑在子进程里(模型一旦碰过 MPS,那笔
+显存在本进程内就收不回来,见 kb/embed_worker.py)。子进程的起停由 kb/embed_pool.py 管,
+这里只负责把结果翻译成调用方要的形状。
 
-批量写向量统一走 embed_pending_chunks():索引的三处调用点原本各抄了一份同样的
-「取无向量 chunk → 128 条一批编码 → 写回 → commit」循环。
+批量写向量统一走 embed_pending_chunks()。
 """
 
 from __future__ import annotations
@@ -33,10 +32,9 @@ def _get_model():
     global _model
     if _model is None:
         try:
-            # 注意 import 要连着调用一起包在 try 里:embed_worker 模块本身只依赖
-            # 标准库,sentence_transformers 是在 _load_model() 内部才 import 的。
-            # 只包 import 的话缺依赖时漏出来的是 ImportError,而 search.py 只
-            # 认 RuntimeError——检索会直接 500,而不是降级成纯 FTS。
+            # import 要连着调用一起包在 try 里:sentence_transformers 是在 _load_model()
+            # 内部才 import 的。漏出 ImportError 的话 search.py 只认 RuntimeError,
+            # 检索会直接 500 而不是降级成纯 FTS。
             from kb.embed_worker import _load_model
             _model = _load_model()
         except ImportError as e:
@@ -60,8 +58,8 @@ def _encode(texts: list[str], batch_size: int) -> tuple[int, bytes]:
     try:
         return embed_pool.encode(texts, batch_size)
     except embed_pool.EmbedWorkerError as e:
-        # 子进程路子断了。检索可用比省内存重要,退回进程内加载——但要吵一声,
-        # 否则内存悄悄涨回 8 GB 而没人知道为什么。
+        # 子进程路子断了。检索可用比省内存重要,退回进程内加载;但要吵一声,
+        # 否则内存涨回去而没人知道为什么。
         print(f"[embed] 子进程不可用,退回进程内加载(此进程内存将不再回落): {e}",
               file=sys.stderr, flush=True)
         return _encode_in_process(texts, batch_size)
@@ -97,12 +95,11 @@ def shutdown() -> None:
 def embed_pending_chunks(conn, progress=None) -> int:
     """把库里所有还没有向量的 chunk 编码入库,返回处理条数。
 
-    编码完成后收掉子进程:一轮索引会让它的显存池涨到几 GB,而索引通常是「跑完
-    就没事了」的活,没理由让那几 GB 再干等 EMBED_IDLE_SECONDS 秒。
+    编码完成后收掉子进程:索引是「跑完就没事了」的活,不让显存再干等
+    EMBED_IDLE_SECONDS 秒。
 
-    progress: 可选回调 progress(done, total)。开工前先以 (0, total) 调一次,
-    这样调用方不必自己再查一遍 chunks_without_vectors——那个查询会把每条 chunk
-    的正文都捞出来,查两遍不便宜。
+    progress: 可选回调 progress(done, total)。开工前先以 (0, total) 调一次,调用方不必
+    自己再查一遍 chunks_without_vectors(那个查询会把每条 chunk 的正文都捞出来)。
     """
     from kb import store
 

@@ -2,13 +2,11 @@
 # -*- coding: utf-8 -*-
 """开源项目 / skill 图谱的数据层:从条目化产物聚合出节点、共现边与文章表。
 
-分组口径**直接复用 kb.projects**(图鉴那一套):同一个工具的写法变体按
-entity_norm 合并、hard 软广条目整条剔除、soft 打标记。自己再扫一遍文件的话,
-软广那套口径就有了第二份实现,改一处漏一处。
+分组口径直接复用 kb.projects(图鉴那一套):同一个工具的写法变体按 entity_norm 合并、
+hard 软广条目整条剔除、soft 打标记 —— 不自己再扫一遍文件,口径只有一份。
 
-节点里的文章不内嵌标题/链接,只存**文章表下标**:一篇公众号文章常常拆出十几个
-项目条目,内嵌等于把同一份标题+URL 复制十几遍——开源项目那张图的 10460 条记录
-其实只出自 3203 篇文章。
+节点里的文章不内嵌标题/链接,只存文章表下标:一篇文章常常拆出十几个条目,内嵌等于把
+同一份标题+URL 复制十几遍。
 """
 from __future__ import annotations
 
@@ -21,9 +19,8 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-# 「是不是仓库」的口径只有 kb.repo_url 一份:图鉴聚合 project_url 时用它挑仓库
-# 地址,这里用它筛「只看有仓库」。各写一份的话,聚合挑了官网、这边按仓库判,
-# 同一个条目在两层里的结论就对不上(2026-09-22 第 1 轮审查发现)。
+# 「是不是仓库」的口径只有 kb.repo_url 一份:图鉴聚合 project_url 时用它挑仓库地址,
+# 这里用它筛「只看有仓库」,两层的结论才对得上。
 from kb.repo_url import REPO_HOSTS, repo_host, safe_url  # noqa: E402,F401
 
 ARTS_PER_NODE = 10      # 面板里「出自这些文章」最多列几条

@@ -178,10 +178,8 @@ _MCP_ADD_CMD = [
 
 
 def _mcp_tools() -> list[dict]:
-    """工具清单从真正的 MCP server 上取,不在这里手写一份。
-
-    手写的那份漏了 kb_enumerate(全量枚举),面板上就看不到这个能力 ——
-    以后加删工具也不用记着同步两处。取不到时给空表,弹窗少一行说明而已。
+    """工具清单从真正的 MCP server 上取,不在这里手写一份(加删工具不必同步两处)。
+    取不到时给空表。
     """
     try:
         from kb.mcp_server import mcp
@@ -238,19 +236,16 @@ def mcp_unregister():
 
 
 # ── 出口与解析 ──────────────────────────────────────────────────────────────────
-# 这一块只做读写转发和「测一下」。**哪一项生效、来自哪里、坏值怎么判,全在
-# kb.feeds.egress**(动之前先读 docs/decisions/dns-egress.md):判第二遍的那一版会在
-# 页面上显示一套、抓取时用另一套。
+# 这一块只做读写转发和「测一下」。哪一项生效、来自哪里、坏值怎么判,全在 kb.feeds.egress
+# (见 docs/decisions/dns-egress.md),这里不许判第二遍。
 
-#: 「测一下」默认测哪个域名。本机解析被污染的实测案例就是它(见决策文档),
-#: 所以它比 example.com 有用:关着开关测一次就能看见假地址。
+#: 「测一下」默认测哪个域名:本机解析被污染时拿它测得出假地址(见决策文档)。
 PROBE_HOST = "mistral.ai"
 
 
 def _bad(e: egress.BadValue) -> JSONResponse:
-    """坏值回 400,**`detail` 保持是一句话**(前端那个 `apiFail` 只认字符串,给它一个
-    对象的话那句话会被静默换成「保存失败」),哪一项错了单独一个 `field` —— 面板按它
-    把红字写在对应输入框下面。"""
+    """坏值回 400。`detail` 保持是一句话(前端的 `apiFail` 只认字符串),哪一项错了放在
+    `field`,面板按它把红字写在对应输入框下面。"""
     return JSONResponse({"detail": str(e), "field": e.field}, status_code=400)
 
 
@@ -282,18 +277,13 @@ class EgressProbeRequest(EgressRequest):
 
 @router.post("/api/egress/probe")
 def api_egress_probe(body: EgressProbeRequest):
-    """按页面上**还没保存**的那几项真解析一次,报地址和耗时。不写盘。
+    """按页面上还没保存的那几项真解析一次,报地址和耗时。不写盘。
 
-    **走的是 `fetching.public_addresses`** —— 抓取每一跳问的是同一个函数,所以这里
-    报的就是抓取会看到的东西(含 `is_global` 那道过滤和那几句人话错误)。另写一份
-    探测实现的话,「测得通、抓不到」就会成为常态,而这个按钮存在的理由正好是回答
-    「到底哪一步给错了」。
-
-    端点留空也值得测:那一下走系统解析,**正好把本机被污染这件事摆出来**。
+    走的是 `fetching.public_addresses`(抓取每一跳问的同一个函数),不另写一份探测实现。
+    端点留空也可以测:那一下走系统解析。
     """
     from kb.feeds import fetching   # 延迟:起服务不必为这一个按钮拉起整条采集栈
-    # **`merge_proxy` 也在 try 里**:没有旧密码可沿用时它自己就抛 `BadValue`
-    # (判不准一律拒),搁在外面那一下就是没人接的 500,而它本该是框下面一行红字。
+    # `merge_proxy` 也要在 try 里:没有旧密码可沿用时它自己就抛 `BadValue`。
     try:
         proxy_url = egress.merge_proxy(body.proxy)
         egress.check(body.endpoint, body.seconds, proxy_url)
@@ -311,12 +301,9 @@ def api_egress_probe(body: EgressProbeRequest):
             _, found = fetching.public_addresses(f"https://{host}/")
             out: dict = {"ok": True, "addresses": found}
         except (fetching.FeedError, ValueError) as e:
-            # **`ValueError` 也是这颗按钮的正常输出。** `localhost`、内网地址、粘错的
-            # `mailto:`、带空格或超长的串在 `normalize_url` 那一道抛的是 `ValueError`,
-            # 而它接的只有 `FeedError` —— 实测那六种一路冒成 500,面板上只剩一句没有
-            # 信息的「测试失败」。偏偏这颗按钮的说明就是「换成你抓不到的那个」,
-            # 本机/内网地址正是人最常拿来对照的。那几句话本来就是写给人看的
-            # (`订阅链接须使用公开地址` / `链接过长或包含空格`),照原样摆出来。
+            # `ValueError` 也是这颗按钮的正常输出(`localhost`、内网地址、粘错的串在
+            # `normalize_url` 那一道抛的就是它):那几句话本来就是写给人看的,照原样摆出来,
+            # 不许冒成 500。
             out = {"ok": False, "error": str(e)}
     return {**out, "host": host, "via": via,
             "ms": round((time.monotonic() - started) * 1000)}

@@ -3,8 +3,7 @@
 """
 回填 article_bodies.body_html。
 
-历史抓取只存了纯文本正文（_fetch_article_detail_text 的旧实现丢弃了 html），
-本脚本对缺 html 的文章重抓公开文章页（mp.weixin.qq.com/s/xxx，无需登录凭证），
+对缺 html 的文章重抓公开文章页（mp.weixin.qq.com/s/xxx，无需登录凭证），
 只补 body_html，不动已有 body_text。
 
 用法（项目根目录）:
@@ -64,9 +63,8 @@ def main() -> int:
                     print(f"[{i}/{len(todo)}] SKIP({text}) {title_short}")
                     failed += 1
                 elif html:
-                    # 带上 link:排除判据在写语句自己的 WHERE 里(见
-                    # `repository.set_body_html`),这一趟跑着的时候用户也可能在
-                    # 面板上按下「不再抓取」。写不进去就如实记成跳过,不算成功。
+                    # 带上 link:排除判据在 `repository.set_body_html` 的 WHERE 里。
+                    # 写不进去就如实记成跳过,不算成功。
                     if not repo.set_body_html(row["id"], html, link=row["link"]):
                         print(f"[{i}/{len(todo)}] SKIP(已永久排除) {title_short}")
                         failed += 1
@@ -81,14 +79,9 @@ def main() -> int:
                 print(f"[{i}/{len(todo)}] FAIL {title_short}: {e}")
                 failed += 1
             finally:
-                # **一篇一个事务单元,下面那两件事之前一定要把它收掉。**
-                # 受限写入即使影响 0 行也已经开着一个 SQLite 写事务(实测
-                # `rowcount=0` 时 `in_transaction` 仍为 True、另一个连接当场
-                # `database is locked`)。拒写和异常两条分支原来都没有收尾点,
-                # 于是接下来那 2–4 秒退避、以及下一篇的网络请求,全程攥着整库写锁
-                # —— 用户在这期间按「不再抓取」会被堵到超时(第 2 轮审查实测:
-                # 第二次删除直接拿到 `database is locked`),连续失败时能一直占到
-                # 脚本退出。成功那一支自己 commit 过,这里就什么都不剩。
+                # 一篇一个事务单元,退避和下一篇的网络请求之前一定要收掉:受限写入
+                # 即使影响 0 行也开着写事务,不收尾就是攥着整库写锁等网络,面板上的
+                # 「不再抓取」会被堵到超时。成功那一支自己 commit 过。
                 if repo.conn.in_transaction:
                     repo.conn.rollback()
             if i < len(todo):

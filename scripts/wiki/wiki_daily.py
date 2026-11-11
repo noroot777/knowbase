@@ -33,23 +33,14 @@ import wikilib as W  # noqa: E402
 def step_linkify(u: W.Universe) -> int:
     """逐篇走协调入口双链化:读 → 装饰 → 写回 → 登记已索引,每篇一把维护锁。
 
-    **这一步写的是 vault 里的文章文件,所以它必须认那把维护锁**(判据见
-    `docs/decisions/maintenance-lock.md`:按「写不写 vault 里的文章文件 + 写不写
-    kb.db」问)。原来它整段在锁外,而且是**两份快照**:`linkify_doc` 自己读一次
-    算新文本,外面再读一次算 `before` —— 两次读之间别人的一次写入就让 `before`
-    指向一份我们压根没变换过的内容,随后那次刷新把一份**未索引**的新正文认证成
-    「已索引」。末态实测过:磁盘上是新正文、chunks 还是旧的,新正文一个字都搜
-    不到,点开文章却是新的,再同步也不恢复(2026-10-14 审查跨进程复现)。
+    这一步写的是 vault 里的文章文件,所以必须认维护锁(判据见
+    `docs/decisions/maintenance-lock.md`);新文本要从锁内读到的那一份快照变换出来
+    (`linkify_text`),否则登记会把一份未索引的正文认证成「已索引」。
 
-    粒度是**每篇各取一次**,不是整趟:整趟圈起来等于攥着锁把 vault 里每一篇都
-    读一遍,而管道的同步和索引都在等同一把锁。代价是每篇多一次取放锁,实测
-    9000 次共 311 ms —— 这一趟本来就要把这 9000 篇各读一遍。
+    粒度是每篇各取一次,不是整趟:管道的同步和索引都在等同一把锁。
 
-    **等不到锁只收住这一步,不许带崩整趟 wiki**:`LockBusy` 的语义是「这一篇一个
-    字节都没动」,而双链化纯机械、下一轮照旧补得回来;后面的 pages / index / 两张
-    图谱压根不碰这把锁,因为 linkify 等不到锁就一张图都不重建是赔本的。所以这里
-    `break` 出去照常往下走 —— 这一步取锁本身是这次新加的,不收住的话等于给整条
-    wiki 阶段新开了一个失败口子。
+    等不到锁只收住这一步(`break`),不许带崩整趟 wiki:`LockBusy` 的语义是「这一篇一个
+    字节都没动」,双链化下一轮补得回来,后面的 pages / index / 图谱不碰这把锁。
     """
     from kb import store
     from kb.doc_rewrite import rewriting
@@ -137,10 +128,8 @@ def step_synthesis(u: W.Universe, model, workers: int) -> list[str]:
 def run_step(label: str, cmd: list[str], timeout: int) -> str:
     """跑一个图谱子进程,成功返回空串,失败返回一句原因(调用方据此非零退出)。
 
-    子步骤失败**必须带着非零退出码传上去**:管道那头的 `_run_wiki()` 只看
-    wiki_daily 的总退出码,这里只打印一行 `FAIL` 的话,图谱质量验收拒绝写页面、
-    模型配置错、写盘失败全都会被报成 `wiki: ok`——两张图长期停在旧版本,面板上
-    却一路绿灯(2026-09-22 第 8 轮审查发现)。stdout 那行给面板看(它按
+    子步骤失败必须带着非零退出码传上去:管道那头的 `_run_wiki()` 只看 wiki_daily 的总
+    退出码,只打印一行 `FAIL` 会被报成 `wiki: ok`。stdout 那行给面板看(它按
     `graph:`/`catgraph:` 前缀捞),完整 stderr 原样转出去进日志。
     """
     try:

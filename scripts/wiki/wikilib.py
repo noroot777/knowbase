@@ -129,12 +129,9 @@ class Universe:
             if name != "其他":
                 self.topic_docs[name].add(r["path"])
 
-        # 主题页命名:和实体页走同一套 sanitize。主题词本该出自固定候选表,但
-        # 模型偶尔给表外的词,其中带 `/` 的(如 `CI/CD流程`)直接拼进
-        # wiki/topics/主题-X.md 就成了不存在的子目录 → FileNotFoundError 把整个
-        # wiki 阶段带崩(2026-09-15 那轮)。入库侧已在 extract._topic_slug 收紧,
-        # 这里是存量脏 tag 与其它非法字符(: * ? 等)的兜底。排序只按主题名,
-        # 与篇数无关,重名决胜才不会随每轮文章数漂移。
+        # 主题页命名:和实体页走同一套 sanitize。模型偶尔给表外的主题词,带 `/` 等非法字符的
+        # 直接拼进文件名会抛 FileNotFoundError、带崩整个 wiki 阶段;这里是存量脏 tag 的兜底。
+        # 排序只按主题名、与篇数无关,重名决胜才不会随每轮文章数漂移。
         self.topic_file: dict[str, str] = {}
         used_t: set[str] = set()
         for t in sorted(self.topic_docs):
@@ -329,11 +326,9 @@ def render_index(u: Universe, vault: Path, recent_days: int = 14) -> str:
 def linkify_doc(u: Universe, p: str) -> str | None:
     """给一篇文章加双链装饰:自己读文件,已处理过或文件缺失返回 None。
 
-    **`wiki_daily.step_linkify` 不走这一条,走 `linkify_text`** —— 它要的是
-    「锁内读到的那一份快照」自己变换出来的新文本。这里自己读一次文件,于是
-    「算新文本读到的那一份」和「外面算 `before` 读到的那一份」可以隔着别人的
-    一次写入,`before` 就指向一份我们压根没变换过的内容(见
-    `kb.doc_rewrite` 模块说明)。留着它给只要「这篇装饰完长什么样」的调用方。
+    `wiki_daily.step_linkify` 不走这一条,走 `linkify_text`:它要的是从「锁内读到的那一份
+    快照」变换出来的新文本(见 `kb.doc_rewrite` 模块说明)。这条留给只要「这篇装饰完长
+    什么样」的调用方。
     """
     try:
         text = (config.vault_root() / p).read_text(encoding="utf-8")
@@ -343,15 +338,13 @@ def linkify_doc(u: Universe, p: str) -> str | None:
 
 
 def linkify_text(u: Universe, p: str, text: str) -> str | None:
-    """给**这一份**文本加双链装饰。已处理过(带 GRAPH_MARK)返回 None。
+    """给这一份文本加双链装饰。已处理过(带 GRAPH_MARK)返回 None。
 
     正文中每个有页面的实体首次出现 → [[页名|原文写法]];
     文末加 GRAPH_MARK 图谱尾区(实体+主题连边)。
 
-    **改的全是索引看不见的东西**:`scanner.normalize_body` 把双链语法和
-    GRAPH_MARK 尾区都剥掉,所以装饰过的这一篇重新索引一次,chunks 一个字不变。
-    「真的没变」由登记那一步自己证一遍(`kb.doc_rewrite.register_written`),
-    不押在这句话上。
+    改的只能是索引看不见的东西:`scanner.normalize_body` 把双链语法和 GRAPH_MARK 尾区都
+    剥掉,装饰过的这一篇重新索引 chunks 不变(登记时 `kb.doc_rewrite.register_written` 再核)。
     """
     if GRAPH_MARK in text:
         return None

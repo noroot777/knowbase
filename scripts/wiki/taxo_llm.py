@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""图谱归类的**提问那一侧**:提示词、调模型、解析回包。
+"""图谱归类的提问那一侧:提示词、调模型、解析回包。不碰缓存、不碰锁、没有模块级可变状态。
 
-从 taxonomy.py 里拆出来,理由和 taxo_tables.py 一样——那个文件越过了 700 行上限,
-而「怎么问模型」是里面最独立的一块:不碰缓存、不碰锁、没有模块级可变状态。
-
-`taxonomy` 把这几个名字原样 import 过去,所以测试里那句 `T._llm = fake` 照旧有效
-(`classify` 是按 taxonomy 的模块全局去找 `_llm` / `_parse` / `default_model` 的,
-打桩打在哪个模块上就用哪个)。
+`taxonomy` 把这几个名字原样 import 过去:`classify` 按 taxonomy 的模块全局去找
+`_llm` / `_parse` / `default_model`,要替换就换那边的绑定。
 """
 from __future__ import annotations
 

@@ -160,19 +160,14 @@ def read(session, script: str) -> dict:
 
 
 def booted(state: dict) -> bool:
-    """这一次导航里,有没有证据说明页面应用**确实启动起来了**。
+    """这一次导航里,有没有证据说明页面应用确实启动起来了。
 
-    一条就够,因为每一条都只可能在应用跑起来之后才成立:时间线渲染出了推文、
-    站点自己答复了「这个账号不存在/已冻结」、详情页读到了正文、或者这条路线
-    自己的内容请求已经答复过(到得了这个判断的地方,内容请求的状态码一定是
-    2xx —— 429 和 4xx/5xx 在 `problem` 里更早就返回了)。
+    一条就够(每一条都只可能在应用跑起来之后才成立):时间线渲染出了推文、站点自己答复了
+    「这个账号不存在/已冻结」、详情页读到了正文、或者这条路线自己的内容请求已经答复过。
 
-    **它是 `session_limited` 的否决条件。** 启动请求被限流这件事在一次导航里
-    是**粘的**(`statuses` 整段保留),所以光凭「这次导航见过一个 429」就宣布
-    「应用没启动」会把已经可用的页面判成失败:同一次导航里 `Viewer` 被限流
-    一次、而内容接口 200 且页面已经有推文,是能同时成立的。那种页面该走 `ok`,
-    不该被这一档否决,也不该因此冻结水位(`x_timeline_state.drain` 那条迟到
-    响应的路同走这里,口径只有一份)。
+    它是 `session_limited` 的否决条件:启动请求被限流在一次导航里是粘的(`statuses` 整段
+    保留),同一次导航里 `Viewer` 被限流一次、而内容接口 200 且页面已有推文可以同时成立 ——
+    那种页面该走 `ok`,不该冻结水位(`x_timeline_state.drain` 也走这里,口径只有一份)。
     """
     return bool(state.get('articles') or state.get('http_content')
                 or state.get('empty') or state.get('text'))
@@ -273,10 +268,9 @@ class XSessionThrottled(XBrowserError):
 
     Deliberately **not** an `XRateLimited`: that one aborts the rest of the batch
     because a throttled content request means every later account meets the same
-    refusal. This one is observed to clear within the same run (2026-10-21: eleven
-    consecutive accounts stranded, then thirty-nine read normally), so aborting
-    would throw away the accounts that are about to succeed. It stays a plain
-    browser error — one failed account, the batch continues, the watermark holds.
+    refusal. This one clears within the same run, so aborting would throw away the
+    accounts that are about to succeed. It stays a plain browser error — one failed
+    account, the batch continues, the watermark holds.
     """
 
 

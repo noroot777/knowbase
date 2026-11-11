@@ -1,20 +1,15 @@
 # -*- coding: utf-8 -*-
 """补齐 dr-youtube-dig 文档的 summary(一次性回填,幂等可重跑)。
 
-dr-youtube-dig 是 pre_tagged 来源:summary 走 frontmatter 的 summary 字段,
-但管线历史上没写过这个字段 → 库里 244 篇全空,问答/枚举兜底展示拿不到摘要。
-
-这些文档的正文第一段就是标准的导语摘要(dig 管线的输出格式),
-所以直接抽第一段回填,零 LLM 成本:
+dr-youtube-dig 是 pre_tagged 来源:summary 走 frontmatter 的 summary 字段。这些文档的
+正文第一段就是标准的导语摘要(dig 管线的输出格式),所以直接抽第一段回填,零 LLM 成本:
 - 写进 md frontmatter(pre_tagged 的真源头,以后重建索引不丢)
-- 同步 UPDATE documents.summary
+- 同步 UPDATE documents.summary(和写回去的是同一份快照)
 - 登记 content_hash,防止下次 index 因 frontmatter 变化无谓重建 chunk/向量
 
-**整段走 `kb.doc_rewrite.rewriting()`**(逐篇一把维护锁:读 → 抽导语 → 写回 →
-登记已索引 → 在锁里提交)。原来它在锁外,「写完文件 → 刷 hash」之间别人的一次
-导出就能让那句刷新把一份**未索引**的新正文认证成「已索引」—— 末态是磁盘上新
-正文、chunks 还是旧的,新正文一个字都搜不到,再同步也不恢复(2026-10-14 审查跨进程复现)。「手工一次性脚本,人在边上看着」挡不住另一个进程里的定时同步。
-顺带钉住的还有一件:`summary` 那一列现在和写回去的是**同一份快照**。
+整段走 `kb.doc_rewrite.rewriting()`(逐篇一把维护锁:读 → 抽导语 → 写回 → 登记已索引 →
+在锁里提交):在锁外做的话,「写完文件 → 刷 hash」之间别人的一次导出会让一份未索引的新
+正文被认证成「已索引」,再同步也不恢复。
 
 用法: uv run python scripts/backfill_youtube_summaries.py [--dry-run]
 """
@@ -73,13 +68,10 @@ def add_summary_to_frontmatter(text: str, summary: str) -> str | None:
 
 
 def main() -> int:
-    """逐篇回填。**dry-run 也走协调入口**(它只是不写):两条读法分开写的话,
-    预演看到的快照和真跑那一次不是同一份,而这个脚本存在的意义就是让人先看一眼。
+    """逐篇回填。dry-run 也走协调入口(只是不写):预演和真跑要是同一条读法。
 
-    **等不到维护锁退 2,已经补上的那几篇照旧留着**:这个脚本幂等可重跑,下一趟
-    从「summary 还空着」的那些接着补,所以「补了一半」是个合法中间态,回滚掉反
-    而白干。退出码不许还是 0 —— 它是一次性运维脚本,人看完那行就走了,报 0 等于
-    说「244 篇都补齐了」,而实际可能一篇没补。
+    等不到维护锁退 2,已经补上的那几篇照旧留着(幂等可重跑,下一趟接着补)。退出码不许
+    是 0:那等于说「都补齐了」。
     """
     dry = "--dry-run" in sys.argv
     conn = store.connect()
@@ -109,12 +101,11 @@ def main() -> int:
                     continue
                 new_text = add_summary_to_frontmatter(doc.text, summ)
                 if new_text is not None:
-                    # 登记那一步自己会证三样(写回的还在磁盘上、这一份重新索引
-                    # 一次库里那些从文件来的东西不会变、库里记的还是动手之前那个
-                    # hash),证不出来就保留待索引 —— 不在这儿替它判。
+                    # 登记那一步自己会核(写回的还在磁盘上、重新索引不会变、库里记的还是
+                    # 动手之前那个 hash),核不出来就保留待索引 —— 不在这儿替它判。
                     doc.write(new_text)
-                # frontmatter 本来就有 summary 时上面返回 None(文件不必动),库里
-                # 那一列照旧要同步 —— 这个脚本就是为了它。和写回去的是同一份快照。
+                # frontmatter 本来就有 summary 时上面返回 None(文件不必动),库里那一列
+                # 照旧要同步。
                 conn.execute("UPDATE documents SET summary=? WHERE path=?",
                              (summ, path))
                 done += 1

@@ -4,12 +4,12 @@
 适用于"最近一周都提过哪些开源项目"这类问题——答案要求穷举,
 top-K 检索天然会漏,必须按结构化条件扫全表。
 
-排序与截断的三条防偏差规则(2026-07 修,此前视频来源被公众号整体挤出):
+排序与截断的三条防偏差规则:
 - 计数按去重 URL:同一内容的原文+条目化衍生树(dr-gzh 与 dr-gzh-projects、
   dr-youtube-dig 与 dr-video-projects 的 url 相同)只算一篇,消双份权重
-- 并列时按最新提及时间排,不再退化成实体名字母序
+- 并列时按最新提及时间排,不退化成实体名字母序
 - 截断前按来源组保底(GROUP_FLOOR),小体量来源(视频系)不会被大体量来源
-  (公众号系,文档数 ~17 倍)整体挤出候选清单
+  (公众号系)整体挤出候选清单
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def enumerate_entities(
     kind: project/product/org/model/other;None = 全部。
     topic/topics: 主题过滤词(可多个,OR 关系,如 ["文生图", "图像生成"])。
       匹配实体名,或原文里实体与任一词同段出现。没有主题词时排序截断实际是
-      "全库热度榜",长尾实体(72% 只被 1 篇提及)会被挤掉——主题类枚举必须传。
+      "全库热度榜",长尾实体会被挤掉——主题类枚举必须传。
     source: 来源名 / 组名("视频"→dig+video-projects) / 列表;None = 全部。
     exclude_promo: 默认不统计 hard 软广里的实体,连同这些广告拆出来的条目
       (条目自己的 promo_level 是空的,按 url 回溯原文才挡得住)。投放稿把同一个
@@ -138,7 +138,7 @@ def enumerate_entities(
     if terms:
         # 纯热度排序会让 Claude Code 这类与任何主题都共现的泛称霸榜:
         # 名字命中的排最前,其余按"共现篇数占该实体总篇数的比例"(专属度)降序;
-        # 并列再按最新提及时间(此前退化成字母序,截断落点变成随机彩票)
+        # 并列再按最新提及时间(否则截断落点由字母序决定)
         kws = [t.lower() for t in terms]
         totals = {r[0]: r[1] for r in conn.execute(
             "SELECT e.norm,"
@@ -165,7 +165,6 @@ def enumerate_entities(
 def _truncate_with_group_floor(ranked: list[dict], limit: int) -> list[dict]:
     """截断到 limit,但保证每个来源组至少留 GROUP_FLOOR 个条目(不足全留)。
 
-    公众号系体量 ~17 倍于视频系,不保底时截断线以下全是视频实体。
     先把欠额组的条目从截断线下补进来,再从排序尾部删超出的——
     只删"删掉后所属各组仍不低于保底"的条目。
     """

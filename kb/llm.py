@@ -1,17 +1,16 @@
 # -*- coding: utf-8 -*-
 """统一 LLM 调用层:问答的意图规划与综合回答、同步管道的批量提取都走这里。
 
-不再调本地 `claude` CLI,两家都用 API key:
+两家都用 API key:
 - Anthropic(Claude):官方 anthropic SDK,读环境变量 ANTHROPIC_API_KEY
 - OpenAI(GPT):官方 openai SDK,读环境变量 OPENAI_API_KEY
 
-前端下拉里的模型 = 中转站实际能调的 id。给了内置兜底 id,但更推荐在「API Key」面板
-点「拉取可用模型」,从各自中转站的 /v1/models 拉取并勾选(见 list_remote_models)。
+前端下拉里的模型 = 中转站实际能调的 id:内置兜底 id,或在「API Key」面板从各自中转站的
+/v1/models 拉取并勾选(见 list_remote_models)。
 OpenAI 侧支持原生 Responses 或转换为 Chat Completions;旧配置默认开启转换。
 
-**哪一步用哪个模型不在这里决定**:提取、条目化、wiki、问答各阶段的分配在
-`kb.llm_stages`(面板「模型」),本模块只管解析 + 真正发请求。chat/chat_stream
-既收模型 id 字符串,也收 llm_stages 给的 Model(供应商已定死)。
+哪一步用哪个模型不在这里决定(在 `kb.llm_stages`),本模块只管解析 + 真正发请求。
+chat/chat_stream 既收模型 id 字符串,也收 llm_stages 给的 Model(供应商已定死)。
 """
 
 from __future__ import annotations
@@ -157,16 +156,10 @@ def has_key(provider: str) -> bool:
 
 
 def _save_secrets(data: dict) -> None:
-    """写盘。**原子替换**:先写同目录的临时文件再 rename。
+    """写盘。原子替换:先写同目录的临时文件再 rename。
 
-    直接 write_text 是截断后再写,中间有一段时间文件是空的或半截的——并发的
-    读者(另一个请求、另一个进程)这时读到的是坏 JSON,`_file_secrets` 把它
-    吞成 `{}`,接着那边一存盘就把整份 key 抹了。rename 在同一文件系统上是原子的,
-    读者要么看到旧的完整文件,要么看到新的。
-
-    临时文件名必须是唯一的:固定叫 `secrets.json.tmp` 的话,两个并发写者会写
-    同一个文件,先 rename 的那个把它搬走,后一个当场 FileNotFoundError。进程内
-    的锁挡得住同进程的并发,挡不住 kb-web 和一个命令行脚本同时存盘。
+    不直接 write_text:并发读者会读到半截 JSON、吞成 `{}`,接着一存盘就把整份 key 抹了。
+    临时文件名必须唯一:进程内的锁挡不住另一个进程同时存盘。
     """
     config.data_dir().mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(_secrets_path().parent),
@@ -184,32 +177,24 @@ def _save_secrets(data: dict) -> None:
 
 
 # secrets.json 不只装 key:各阶段的模型分配(见 kb.llm_stages)也落在这里。
-# 读随便读,**改一律走 update_settings**(见下),别在外面 read → 改 → write。
+# 读随便读,改一律走 update_settings,别在外面 read → 改 → write。
 def read_settings() -> dict:
     return _file_secrets()
 
 
-# 所有改写共用一把进程内锁。secrets.json 是整文件读改写:两个请求(面板里连着
-# 改两个阶段、或者一边存 key 一边改阶段)各自基于同一份旧内容写回,后写的那次
-# 就把前一次的改动整个吃掉——两个请求都返回成功,用户只看到一个生效
-# (2026-09-14 第 3 轮审查发现)。锁住「读→改→写」这一整段,而不只是写。
+# 所有改写共用一把进程内锁,锁住「读→改→写」一整段而不只是写:secrets.json 是整文件
+# 读改写,否则后写的那次会把前一次的改动整个吃掉。
 _settings_lock = threading.RLock()
 _lock_depth = 0                       # >0 = 本进程已持着 flock(同线程重入别再抢)
 
 
 @contextlib.contextmanager
 def _settings_guard() -> Iterator[None]:
-    """把「读→改→写」圈成临界区,**同进程内和跨进程都互斥**。
+    """把「读→改→写」圈成临界区,同进程内和跨进程都互斥。
 
-    进程内锁只挡得住同一个 kb-web 里的并发。两个独立进程(两个 kb-web 实例、
-    或一个服务进程 + 一条命令行)同时保存时,各自读到同一份旧 JSON、各自整文件
-    写回,后写的照样把前一次的阶段/key/base_url 吃掉,两边还都返回成功
-    (2026-09-14 第 4 轮审查发现)。所以另加一把 `secrets.json.lock` 上的 flock:
-    锁在独立的 lockfile 上而不是 secrets.json 自己,因为写盘是 rename 换文件,
-    锁着的那个 inode 会被换走,后来者锁到的就是另一个对象了。
-
-    lockfile 只创建不删除:unlink 会让「A 拿到锁 → B 删文件 → C 新建并拿到锁」
-    这种交错出现两个持锁者,留一个空文件在那儿的代价则是零。
+    跨进程靠 `secrets.json.lock` 上的 flock。锁在独立的 lockfile 上而不是 secrets.json
+    自己:写盘是 rename 换文件,锁着的 inode 会被换走。
+    lockfile 只创建不删除:unlink 会让两个进程各自拿到「同一把」锁。
     """
     global _lock_depth
     with _settings_lock:                  # 先把同进程的并发挡在外面
@@ -239,7 +224,7 @@ def update_settings(mutate, *, expected_revision: int | None = None,
                     operation_id: str | None = None) -> dict:
     """在锁内重新读盘 → 交给 mutate 就地改 → 原子写回,返回写进去的那份。
 
-    mutate 收到的是**临界区里刚读出来的**最新内容,所以并发的两次改动会叠加,
+    mutate 收到的是临界区里刚读出来的最新内容,所以并发的两次改动会叠加,
     不会互相覆盖。校验之类的活在调用前做完,别放进 mutate 里拖长临界区,
     更别在 mutate 里再调一次 update_settings(临界区里干等自己)。
     """
@@ -364,7 +349,7 @@ def set_models(provider: str, models: list[str]) -> None:
 def _provider_of(model_id: str) -> str | None:
     """判断一个模型 id 属于哪家:先查配置列表,再按前缀兜底。
 
-    注意这是**猜**:同一个 id 在两家中转站都可能存在。要确定性地指定供应商,
+    这是猜:同一个 id 在两家中转站都可能存在。要确定性地指定供应商,
     用 "openai:gpt-5.5" 这种带前缀的写法,或直接传 Model(见 resolve)。
     """
     for prov in _ENV_KEY:
@@ -394,10 +379,8 @@ def _split_prefix(model: str) -> tuple[str | None, str]:
 def qualify(m: Model) -> str:
     """Model → "provider:model_id" 的字符串形式。
 
-    凡是模型标识要出 Python 的边界(HTTP 响应、前端下拉的 value、落进
-    messages 表),都得用这个带家的形式:裸 id 一旦回到 resolve() 就只能靠
-    前缀猜,而同一个 id 两家中转站都可能有——面板明明选了 openai,问答却按
-    遍历顺序打到 anthropic 去(2026-09-14 审查抓到的就是这条)。
+    凡是模型标识要出 Python 的边界(HTTP 响应、前端下拉的 value、落进 messages 表),
+    都得用这个带家的形式:裸 id 回到 resolve() 只能靠前缀猜,同名 id 会打到另一家去。
     """
     return f"{m.provider}:{m.model_id}"
 
@@ -440,7 +423,7 @@ def set_fav_model(model: str, **write_options) -> dict:
 
 
 def parse_model(model: str, provider: str | None = None) -> Model | None:
-    """和 resolve 同样的解析,但**认不出供应商时返回 None 而不是回退默认**。
+    """和 resolve 同样的解析,但认不出供应商时返回 None 而不是回退默认。
 
     llm_stages 逐条试「环境变量 / 旧配置 / 内置默认」时必须用这个:用 resolve
     的话,一个认不出的 id 会去问默认模型,而默认模型自己也在走这套解析 —— 死循环。
@@ -466,13 +449,10 @@ def resolve(model, provider: str | None = None) -> Model:
 
 
 def model_pool() -> dict[str, list[str]]:
-    """每家在下拉里该出现的模型 id:面板勾选的候选 + **各阶段当前实际指向的**。
+    """每家在下拉里该出现的模型 id:面板勾选的候选 + 各阶段当前实际指向的。
 
-    后半截不能少。阶段模型不要求出现在候选列表里(API/命令行写进来的、老配置
-    迁移过来的、或者用户先选了它、之后在「API Key」面板重新拉取时没再勾它),
-    而问答下拉只要没有一个 option 匹配当前默认,浏览器就会自动选中第一个候选,
-    chat.js 每次发送又都把下拉的值带上——用户在「模型分配」里配好的问答模型
-    当场被顶掉,还看不出是谁改的(2026-09-14 第 2 轮审查发现)。
+    后半截不能少:阶段模型不要求出现在候选列表里,而问答下拉没有 option 匹配当前默认
+    时浏览器会自动选中第一个候选,下次发送就把配好的问答模型顶掉。
     """
     from kb import llm_stages
     pool = {p: list(configured_models(p)) for p in _ENV_KEY}
@@ -546,10 +526,9 @@ def chat(prompt: str, model, max_tokens: int = 8192, timeout: int = 180,
 
 def _chat_anthropic(model_id: str, prompt: str, max_tokens: int, timeout: int,
                     whole: bool = False) -> str:
-    # 走流式接收:部分中转站(如 sealos 版 Claude 网关)对非流式请求也只回
-    # text/event-stream,SDK 拿非流式 cast 会把 SSE 原文当 str 返回,后续 resp.content
-    # 直接 AttributeError。流式对 SSE 网关和官方端点都兼容,顺带规避非流式长请求上限。
-    # 整段收在 try 内:任何失败统一转 RuntimeError(上层 502),绝不逃逸成 500。
+    # 走流式接收:部分中转站对非流式请求也只回 text/event-stream,SDK 按非流式解析会坏;
+    # 流式对 SSE 网关和官方端点都兼容。
+    # 整段收在 try 内:任何失败统一转 RuntimeError(上层 502),不许逃逸成 500。
     try:
         parts: list[str] = []
         with _anthropic().with_options(timeout=timeout).messages.stream(
@@ -618,9 +597,8 @@ def anthropic_tool_turn(model_id: str, system: str, messages: list[dict],
                         timeout: int = 120):
     """跑一轮带工具的 Anthropic 对话,返回完整的 Message(含 tool_use 块)。
 
-    问答 agent 的研究阶段用:每轮拿回 stop_reason 决定是执行工具继续、
-    还是资料已够进入综合。底层仍走流式(sealos 网关对非流式只回 SSE,
-    见 _chat_anthropic 注释),get_final_message 会消费整个流。
+    问答 agent 的研究阶段用:每轮拿回 stop_reason 决定是执行工具继续、还是进入综合。
+    底层仍走流式(理由见 _chat_anthropic),get_final_message 会消费整个流。
     """
     try:
         with _anthropic().with_options(timeout=timeout).messages.stream(

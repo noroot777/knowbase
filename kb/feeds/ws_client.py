@@ -1,36 +1,13 @@
 # -*- coding: utf-8 -*-
-"""最小 WebSocket 客户端(RFC 6455 的客户端那一侧),只够 CDP 用。
+"""最小 WebSocket 客户端(RFC 6455 的客户端那一侧),只够 CDP 用:一条连接、只发文本帧、
+不协商扩展、对端是本机 loopback 上的 Chrome,调用方全是同步代码。
 
-**为什么手写而不添一条依赖**:CDP over WebSocket 用的是这个协议最窄的一条缝
-—— 一条连接、只发文本帧、不协商任何扩展、对端是本机 loopback 上的 Chrome。
-现成的那几个库(`websockets`、`aiohttp`)都是围着 asyncio 和服务端场景长起来
-的,而这里的调用方(采集阶段、面板那颗「检查连接」)全是同步代码,套一层事件
-循环只为发一条 `Runtime.evaluate` 不划算。口径同 `x_cdp` 那条「协议就是一个
-recv 循环的事」。
-
-**读永远带 deadline**(`recv(deadline)` 一路传到 `_fill`)。理由同
-`x_cdp.CALL_TIMEOUT` 和 embed_pool 那次事故:攥着锁阻塞的 read 会把一整条链
-冻住,所以把「挂住」变成「报错重试」。
-
-**写也永远带 deadline,而且不许用 `sendall`**:对端(卡住的浏览器、或者一个
-压根不读数据的端口)不收的时候,`sendall` 在内核缓冲满了之后会**无限**阻塞 ——
-而这条链的上游是采集阶段,那一下把整轮冻住:采集预算和用户按的那颗「停止」谁
-都轮不到执行(2026-10-09 审查实测:`call(timeout=0.05)` 0.61 秒后仍阻塞着,
-只有测试主动把对端关掉才解开)。所以 socket 一律非阻塞(见 `__init__`:光
-「select 等可写 + send」挡不住,BSD 的 `sosend` 对大载荷会在内核里循环等到写完)、
-`_write` 按 select 等可写、一段段 `send`,
-而且 **超时之后这条连接就废了**:帧只发出去一半,之后发什么都会接在那半截后面
-被对端当成协议错 —— 比"再等一次"更坏的是把错位留着。握手、自动 pong、关闭帧
-走的是同一条写路径,所以同样受限。
-
-**不协商 permessage-deflate**(握手里压根不发 `Sec-WebSocket-Extensions`),
-于是收到的帧 RSV 位一定是 0 —— 置位就是对端在用我们没同意过的扩展,当协议
-错处理,不去猜它想压缩什么。
-
-**握手时多读的字节要留着**:HTTP 响应头和第一个数据帧很可能在同一个 TCP 包里,
-按 `\\r\\n\\r\\n` 切完把尾巴丢掉就是丢掉第一条消息 —— 而 CDP 的第一条消息往往
-正是我们在等的那条回复,表现成一次莫名的超时。所以 `_read_until` 只从缓冲区
-里取走它要的那一段。
+- 读永远带 deadline(`recv(deadline)` 一路传到 `_fill`):阻塞的 read 会把整条链冻住。
+- 写也永远带 deadline,不许用 `sendall`(对端不收时无限阻塞)。socket 一律非阻塞,`_write`
+  按 select 等可写、一段段 `send`;超时之后这条连接就废了(帧只发出去一半)。
+- 不协商 permessage-deflate,收到的帧 RSV 位置位就当协议错。
+- 握手时多读的字节要留着(响应头和第一个数据帧可能在同一个 TCP 包里),所以 `_read_until`
+  只从缓冲区里取走它要的那一段。
 """
 
 from __future__ import annotations
@@ -43,18 +20,15 @@ import socket
 import time
 
 _GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
-# 单帧上限。Chrome 侧最大的一条是截图(整屏 PNG 的 base64,实测几 MB)。上限
-# 存在的理由同 `embed_pool._MAX_FRAME`:帧一旦错位,长度字段会读出一个天文
-# 数字,没有上限的话这里会试着按它分配内存。
+# 单帧上限。Chrome 侧最大的一条是截图(整屏 PNG 的 base64,几 MB)。帧一旦错位,长度字段
+# 会读出一个天文数字,没有上限就会试着按它分配内存。
 MAX_PAYLOAD = 64 << 20
 # HTTP 响应头的上限。正常是几百字节;超这个数说明对端压根不是个 WebSocket。
 _MAX_HEAD = 1 << 16
 _CHUNK = 1 << 16
 HANDSHAKE_TIMEOUT = 10.0
-#: 单次写的上限,还会被这条命令自己的 deadline 压一道(`_write` 取两者的小者,
-#: 所以 `call(timeout=0.05)` 就是 0.05 秒失败,不是十秒)。本机 loopback 上一条
-#: CDP 命令只有几 KB、内核缓冲是几百 KB —— 健康的浏览器压根不会在写上停住,
-#: 十秒收不下几 KB 就是它卡住了。
+#: 单次写的上限,还会被这条命令自己的 deadline 压一道(`_write` 取两者的小者)。
+#: 本机 loopback 上一条 CDP 命令只有几 KB,十秒收不下就是浏览器卡住了。
 WRITE_TIMEOUT = 10.0
 #: 收尾那一下的上限。关连接不许为了"干净"再无限阻塞一次。
 CLOSE_TIMEOUT = 2.0
@@ -74,9 +48,8 @@ class WsTimeoutError(WsError):
 def _mask(payload: bytes, key: bytes) -> bytes:
     """按 4 字节 key 异或 —— 客户端发出去的帧必须掩码(RFC 6455 §5.3)。
 
-    **用大整数异或而不是逐字节循环**:服务端按 RFC 不该掩码,可真掩了我们也得
-    解得开(容错比断言便宜),而那种帧可能是几 MB 的截图 —— 逐字节 comprehension
-    在 4 MB 上是几百毫秒,`int` 的异或是 C 实现的一次操作。
+    用大整数异或而不是逐字节循环:对端真掩了码的大帧(几 MB 的截图)也得解得开,
+    逐字节在那个量级上是几百毫秒。
     """
     if not payload:
         return payload
@@ -102,11 +75,8 @@ class WebSocket:
     """一条客户端连接。用完要 `close()`(调用方多半是 `try/finally`)。"""
 
     def __init__(self, sock: socket.socket):
-        # **socket 必须是非阻塞的,超时一律由 select 按 deadline 管。**
-        # 光靠「select 等可写 + send」挡不住阻塞:BSD/macOS 的 `sosend` 对一条
-        # 大载荷会在内核里**循环等到全部写完**,于是一次 `send(4 MB)` 在没人读
-        # 的连接上照样无限挂住(2026-10-09 实测:测试进程卡死,要 kill)。
-        # 非阻塞之下 `send` 只写得进多少写多少、立刻返回,deadline 才真的管事。
+        # socket 必须是非阻塞的,超时一律由 select 按 deadline 管。光靠「select 等可写 +
+        # send」挡不住:BSD/macOS 的 `sosend` 对大载荷会在内核里循环等到全部写完。
         sock.setblocking(False)
         self._sock = sock
         self._buf = bytearray()
@@ -122,10 +92,8 @@ class WebSocket:
                 timeout: float = HANDSHAKE_TIMEOUT) -> 'WebSocket':
         """连上并完成升级握手。
 
-        **Host 头必须是 `IP:端口`**:Chrome 的调试端口会校验它(防 DNS
-        rebinding —— 一个网页把某个域名解析到 127.0.0.1 就能来敲这个端口),
-        所以这里原样用调用方给的 host,不做任何反解。**不发 `Origin`** 同理:
-        带着一个浏览器不认的 Origin 过去会被直接拒。
+        Host 头必须是 `IP:端口`:Chrome 的调试端口会校验它(防 DNS rebinding),所以原样用
+        调用方给的 host,不做反解。不发 `Origin`:带着浏览器不认的 Origin 会被直接拒。
         """
         try:
             sock = socket.create_connection((host, port), timeout)
@@ -171,10 +139,9 @@ class WebSocket:
         self._write(_frame(OP_TEXT, text.encode('utf-8')), deadline)
 
     def recv(self, deadline: float) -> str:
-        """收下一条**完整**消息。分片拼起来,控制帧就地处理掉。
+        """收下一条完整消息。分片拼起来,控制帧就地处理掉。
 
-        ping 自动回 pong:Chrome 平时不 ping,但它要是 ping 了而我们不回,
-        对端有权直接断开 —— 那会表现成抓取中途一次莫名的连接中断。
+        ping 自动回 pong:不回的话对端有权直接断开。
         """
         while True:
             fin, opcode, payload = self._read_frame(deadline)
@@ -242,10 +209,9 @@ class WebSocket:
     # ── 字节层 ──────────────────────────────────────────────────────────────
 
     def _write(self, data: bytes, deadline: float) -> None:
-        """按 deadline 写完,写不动就废掉这条连接(见模块注释)。
+        """按 deadline 写完,写不动就废掉这条连接(见模块说明)。
 
-        上限取「这条命令的 deadline」和 `WRITE_TIMEOUT` 的小者:前者让
-        `call(timeout=0.05)` 真的在 0.05 秒失败,后者兜住压根没给 deadline 的
+        上限取「这条命令的 deadline」和 `WRITE_TIMEOUT` 的小者:后者兜住没给 deadline 的
         那些路(收尾、pong)。
         """
         if self._broken:

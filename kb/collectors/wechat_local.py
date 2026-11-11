@@ -1,18 +1,9 @@
 # -*- coding: utf-8 -*-
-"""公众号采集器:实现 kb.collectors 的 SourceCollector 契约。
+"""公众号采集器:实现 kb.collectors 的 SourceCollector 契约。绿泡泡特有的一切都关在这个文件里。
 
-绿泡泡特有的一切都关在这个文件里——文章怎么发现、反爬要等多久、先落 SQLite
-再转 md,管道一概不知情。
-
-采集器后端是个**一次性 CLI**,不是常驻服务:每次调用起一个子进程,跑完就退。
-进度靠子进程的 stdout 逐行送回来(每行一个 JSON 事件),比轮询 HTTP 状态端点
-少一个常驻进程、少一层状态缓存,也不会出现"轮询到上一轮的旧状态"那类问题。
-
-文章从**本机绿泡泡客户端已经同步下来的推送**里发现(只读那个库),正文再按
-链接公开抓取。曾经还有一条"逐号文章凭证"的通道(profile_ext,凭证靠 mitm 代理
-从客户端流量里截):它要人去 Mac 绿泡泡里一个号一个号地打开文章,凭证二十分钟
-就不新鲜,而且抓的是同一批号、写进同一套库——留着就得在每个入口上维持一个
-二选一。它整条搬去 wechat-oa 分支了,主干只剩这一条。
+采集器后端是一次性 CLI,不是常驻服务:每次调用起一个子进程,进度靠它的 stdout 逐行送回来
+(每行一个 JSON 事件)。文章从本机绿泡泡客户端已经同步下来的推送里发现(只读那个库),正文
+再按链接公开抓取;主干只有这一条通道(逐号文章凭证那条在 wechat-oa 分支)。
 """
 
 from __future__ import annotations
@@ -29,33 +20,24 @@ from kb.collectors import (CollectorError, CollectorTimeout, Coverage,
                            Target)
 from kb.pipeline_state import _log, _stage
 
-# 采集器在本仓库内(<repo>/collector)。刻意用相对于本文件的路径而不是绝对路径:
-# 开 worktree 时它会自动指向那个 worktree 里的 collector,改采集器的代码
-# 才真的被隔离——写死绝对路径的话,worktree 里跑的仍是主仓库那一份。
-# 数据与 venv 不在版本库里(见根 .gitignore),新 worktree 要先跑一次
+# 采集器在本仓库内(<repo>/collector)。用相对于本文件的路径而不是绝对路径:worktree 里
+# 才会跑到它自己那份 collector。数据与 venv 不在版本库里,新 worktree 要先跑一次
 # collector/setup.sh 把它们链过去。
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 BACKEND_DIR = Path(os.getenv("KB_COLLECTOR_DIR", "").strip() or _REPO_ROOT / "collector")
 BACKEND_PY = BACKEND_DIR / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
-# 采集产物落在 vault 里的 source 名(历史上换过两次,一并认)
+# 采集产物落在 vault 里的 source 名(几个旧名一并认)
 VAULT_SOURCES = ("dr-gzh", "wechat", "gzh")
 
-# 状态缓存时长。面板每 1.5 秒轮询一次,而每次 status 都要起一个 Python 子进程、
-# 让它去探一次本机那个库读不读得动——不缓存就是每秒起进程。这个结论本来也是
-# 分钟级才变的东西(人去开一次绿泡泡、读取器掉线)。
+# 状态缓存时长。面板每 1.5 秒轮询一次,而每次 status 都要起一个子进程去探本机那个库;
+# 这个结论本来也是分钟级才变的。
 _STATUS_TTL = 30.0
 
 
 def _backend_problem() -> str:
-    """采集器没装好就返回一句"缺什么、怎么补",装好了返回空串。
-
-    `collector/data`(文章库)和 `collector/.venv` 都在 .gitignore 里,是
-    `collector/setup.sh` 链到仓库外那份真实目录的软链接——`git worktree add`
-    出来的新工作树只有源码,清过一次 untracked 文件的旧目录也会把它们清掉。
-    缺哪个都不是"配置不全"而是根本跑不了:没 .venv 就没有 requests/lxml,
-    没 data 就没有文章库。
-    """
+    """采集器没装好就返回一句「缺什么、怎么补」,装好了返回空串。`collector/data` 和
+    `collector/.venv` 是 `setup.sh` 链到仓库外的软链接,新 worktree 里没有。"""
     if not BACKEND_DIR.is_dir():
         return f"找不到采集器目录,预期在 {BACKEND_DIR}"
     executable = '.venv/Scripts/python.exe' if os.name == 'nt' else '.venv/bin/python'
@@ -70,13 +52,8 @@ def _backend_problem() -> str:
 
 
 def _python() -> str:
-    """采集器自己的解释器。
-
-    别在这里退回 `sys.executable`:那是知识库的解释器,装的是 kb 的依赖,
-    拿它跑 `-m cli` 一定死在 `import requests` 上——用户看到的是一句
-    ModuleNotFoundError 的 traceback 尾巴,而真正该说的是"跑一次 setup.sh"。
-    缺 venv 由 _backend_problem() 在起进程之前拦下并说清楚。
-    """
+    """采集器自己的解释器。不许退回 `sys.executable`(那是知识库的解释器,没有采集器的依赖);
+    缺 venv 由 `_backend_problem()` 在起进程之前拦下。"""
     return str(BACKEND_PY)
 
 
@@ -95,22 +72,11 @@ def _run_cli(*argv: str, timeout: int) -> subprocess.CompletedProcess:
 def _receipt(event: dict) -> frozenset[Fetched] | None:
     """子进程那份「写了哪几篇」换算成带身份的回执。换算不了返回 None。
 
-    事件里是 `out`(导出根目录的绝对路径)+ `items`(每篇一条
-    `{"id", "round", "name"}`,name 是 `<天>/<文件名>`),两样都由
-    `collector/cli.py` 的 `cmd_export` 从导出脚本自己打的行里收上来。
-
-    身份两件事各有出处:`id` 是 `articles.id`(稳定内容身份,挂上采集器名字做
-    前缀免得和别的来源撞),`round` 是 `article_fetch_rounds` 里那一行 ——
-    发现这一篇的那一次业务抓取。`round` 空串是「说不清」(这张表建出来之前就在库里的那些文章、手工
-    导入的链接),不许当成「不是本次」。
-
-    **`out` 不在 vault 里就返回 None**:那说明采集器被配去写别处(测试夹具、
-    两边 `KB_VAULT_ROOT` 对不上),算出来的相对路径不在知识库的取材范围里 ——
-    而范围过滤正是按它判的,一批对不上的路径会被整批筛掉、报成确定的 0 条。
-    宁可报「不可确认」。
-
-    **没有 `items` 这个键一律 None**,哪怕事件本身是成功的:那说明
-    `KB_COLLECTOR_DIR` 指着一份还不打清单的旧采集器,它写了多少篇我们不知道。
+    事件里是 `out`(导出根目录的绝对路径)+ `items`(每篇 `{"id", "round", "name"}`,name 是
+    `<天>/<文件名>`,由 `collector/cli.py` 的 `cmd_export` 收上来)。`id` 是 `articles.id`;
+    `round` 是发现这一篇的那次业务抓取,空串 = 说不清,不许当成「不是本次」。
+    `out` 不在 vault 里、或者没有 `items` 这个键(旧采集器)一律 None:否则会被范围过滤整批
+    筛掉、报成确定的 0 条。
     """
     from kb import config
     from kb.fetch_rounds import text_field
@@ -129,15 +95,12 @@ def _receipt(event: dict) -> frozenset[Fetched] | None:
             return None                 # 清单读不懂:当成说不出来,不挑着收
         name = (text_field(one.get("name")) or "").strip()
         if not name:
-            # **答不出文件名的那一行也是「读不懂」,不许挑着收。** 挑着收交上去的是
-            # 一份少记的清单,而上层拿它当确定值用(「这一次抓了 N 篇」)—— 少记是
-            # 静默丢数据。`cmd_export` 那一端对空名字本来就是整份作废,两端得一个
-            # 口径,不然中间这一道就成了把缺口洗成确定零条的地方。
+            # 答不出文件名的那一行也是「读不懂」,整份作废,不许挑着收:少记的清单会被上层
+            # 当确定值用。`cmd_export` 那一端对空名字也是整份作废,两端一个口径。
             return None
-        # 身份退回路径只在「旧采集器打了名字、没打 id」时发生。那时条数照旧
-        # 确定,只有分解说不出来 —— 比整轮报「不可确认」更接近事实。
-        # **但「没打」和「打了个读不懂的东西」是两件事**:后者一律整份作废,不许
-        # `str()` 成一个看着确定的身份(口径在 `fetch_rounds.text_field`)。
+        # 身份退回路径只在「旧采集器打了名字、没打 id」时发生(条数照旧确定,只是分解说不出来)。
+        # 「没打」和「打了个读不懂的东西」是两件事:后者整份作废,不许 `str()` 成一个看着
+        # 确定的身份(口径在 `fetch_rounds.text_field`)。
         aid, round_key = text_field(one.get("id")), text_field(one.get("round"))
         if aid is None or round_key is None:
             return None
@@ -156,19 +119,14 @@ class WeChatLocalCollector:
     channel_hint = "读取本机已同步的公众号推送，再获取原文。"
     range_hint = "只能覆盖本机已同步的推送，按文章发布时间筛选；新订阅不能保证补齐历史。"
 
-    # 状态缓存。挂在实例上而不是模块全局:本模块只有末尾那一个单例,实例状态
-    # 就是全局状态,而挂在实例上的那份能被 _mutate 直接 self._cache = None 作废。
+    # 状态缓存。挂在实例上(本模块只有末尾那一个单例),`_mutate` 等可以直接置 None 作废。
     _cache: tuple[float, SourceStatus] | None = None
 
     # ── 状态 ────────────────────────────────────────────────────────────────
 
     def status(self, targets: tuple[str, ...] = ()) -> SourceStatus:
-        """见 `kb.collectors.SourceCollector.status`。
-
-        **这条来源的就绪跟抓哪几个号无关,所以原样忽略 `targets`**:它问的是
-        "采集器装没装好、本机那个库读不读得出来",整条通道一个答案(凭证那条逐号
-        授权的路在另一条分支上,主干这边没有)。缓存也因此不用按范围分格。
-        """
+        """见 `kb.collectors.SourceCollector.status`。这条来源的就绪跟抓哪几个号无关,所以原样
+        忽略 `targets`,缓存也不用按范围分格。"""
         now = time.monotonic()
         if self._cache and now - self._cache[0] < _STATUS_TTL:
             return self._cache[1]
@@ -211,20 +169,16 @@ class WeChatLocalCollector:
     def fetch(self, scope: FetchScope) -> Coverage:
         """跑采集子进程,把它 stdout 的进度事件转成管道的阶段状态。
 
-        返回这一轮**真跑到了哪几个号**(见 `kb.collectors.Coverage`)。**没起跑的
-        那三档一律是零覆盖** —— 采集器没装好、起不来这两档的阶段结论是
-        `skipped`,而 `skipped` 不算失败:按请求范围记账的话,这一句「跳过抓取」
-        会去结清今天早些时候那笔真失败,面板上「重试失败项」当场消失(同 `Coverage`
-        里那条,只是触发的是另一种没跑)。超时那一档的结论是失败、照旧记在账上,
-        而它跑到哪儿说不清,所以也不拿它结清谁。
+        返回这一轮真跑到了哪几个号(见 `kb.collectors.Coverage`)。没起跑的那几档(没装好、
+        起不来、超时)一律零覆盖:前两档的阶段结论是 `skipped`,按请求范围记账会拿一句
+        「跳过抓取」结清早先的真失败;超时跑到哪儿说不清,也不拿它结清谁。
         """
         problem = _backend_problem()
         if problem:
             _stage("crawl", "skipped", f"采集器还没装好,跳过抓取:{problem}")
             return Coverage()
-        # 把这一次业务抓取的身份带进子进程:它新发现的文章各记一笔,导出时原样
-        # 交回来当回执里的抓取身份。不带的话只能事后按时间窗口反猜归属,而那正是
-        # 「别处同期落下的内容被算进这一轮」的来源(口径见 `kb.fetch_rounds`)。
+        # 把这一次业务抓取的身份带进子进程:它新发现的文章各记一笔,导出时原样交回来当回执里
+        # 的抓取身份,不靠事后按时间窗口反猜归属(口径见 `kb.fetch_rounds`)。
         from kb.fetch_rounds import round_key
 
         argv = ["collect", "--round", round_key()]
@@ -252,10 +206,8 @@ class WeChatLocalCollector:
             # 面板别再拿开跑前的旧结论
             self._cache = None
         self._report(code, last)
-        # 子进程跑完了:这一轮真跑的就是请求点名的那几个号(没点名 = 整条来源)。
-        # **它的失败是文章级的,摊不到号上** —— 账号那一层这一轮确实都跑过,所以
-        # 覆盖范围照请求算;「这一格算不算失败」另有一份口径(`stage_failed` 认
-        # `_report` 写下的那句话),两件事互不代替。
+        # 子进程跑完了:覆盖范围照请求算(没点名 = 整条来源)。它的失败是文章级的,摊不到号上;
+        # 「这一格算不算失败」另有口径(`stage_failed` 认 `_report` 写下的那句话)。
         return Coverage(targets=tuple(scope.targets), whole=not scope.targets)
 
     def _stream(self, argv: list[str], timeout: int) -> tuple[int, dict]:
@@ -353,8 +305,7 @@ class WeChatLocalCollector:
             coverage += f",另有归属待核实的不可读推送 {last['unattributed_messages']} 条（存量）"
         if last.get("unavailable_articles"):
             coverage += f",原文暂不可用 {last['unavailable_articles']} 篇（一周后复查）"
-        # 这一轮跑着的时候用户在面板上按下了「不再抓取」:如实说一句,别让它消失
-        # 在「下载失败」里 —— 它既不是失败,也不会再被重试。
+        # 同步期间用户按下「不再抓取」的那几篇如实说一句:它既不是失败,也不会再被重试。
         if last.get("excluded_articles"):
             coverage += f",已永久排除 {last['excluded_articles']} 篇（同步期间移除）"
         if code != 0:
@@ -371,13 +322,10 @@ class WeChatLocalCollector:
     def materialize(self) -> frozenset[Fetched] | None:
         """落 md,返回这一轮新写的那几篇(见 `kb.collectors` 的契约)。
 
-        **只有子进程自己交出清单的那一支给确定值**,其余一律 None(不可确认):
-
+        只有子进程自己交出清单的那一支给确定值,其余一律 None(不可确认):
         - 采集器没装好 → 一个字节都没写,`frozenset()` 是确定的空集。
-        - 超时后降级 `--no-images` 重跑 → 第一次那趟已经写下去的文章在第二趟里
-          算「已存在」被跳过,清单里没有它们,交上去就是个少记的下界。
-        - 子进程判错、或者清单压根没来(`KB_COLLECTOR_DIR` 指着一份旧采集器)
-          → 写到哪一行断在哪里,同上。
+        - 超时后降级 `--no-images` 重跑 → 第一趟已写下的文章在第二趟算「已存在」,清单少记。
+        - 子进程判错、或者清单没来(旧采集器)→ 同上。
         """
         problem = _backend_problem()
         if problem:
@@ -392,9 +340,8 @@ class WeChatLocalCollector:
         try:
             proc = _export([], 30 * 60)
         except subprocess.TimeoutExpired:
-            # 逐篇下图太慢导致超时:降级为 --no-images 重跑(保留远程图片 URL),
-            # 保证正文仍能导出,不把新文章卡在库外每天复发"导出超时"。
-            # export 幂等,重跑只补上次没导完的剩余篇。见 gzh-full-pipeline 记忆。
+            # 逐篇下图太慢导致超时:降级为 --no-images 重跑(保留远程图片 URL),保证正文仍能
+            # 导出。export 幂等,重跑只补上次没导完的剩余篇。
             _stage("export", "running", "导出超时,降级 --no-images 重跑")
             degraded = True
             try:
@@ -422,14 +369,9 @@ class WeChatLocalCollector:
 
     @classmethod
     def _no_body_failure(cls, item, *, reason=None, pending=True) -> dict:
-        """把 CLI 报上来的一条「没正文」转成面板那份失败明细里的一行。
-
-        **三种形态都认**:新版 CLI 给 `{name,id,account,title,link}`;它读不到结构化
-        报告时给的是**带空身份的字典**;更旧的 CLI 给一个 `账号 · 标题` 的裸字符串。
-        后两种没有身份 —— 那就**不带 `url` / `drop`**,面板据此把这一行显示成不可
-        点、不可删,而不是指着另一篇文章让人删。**但那一条仍然要列得出来**:漏报
-        是静默丢数据。
-        """
+        """把 CLI 报上来的一条「没正文」转成失败明细里的一行。三种形态都认:结构化字典、带空
+        身份的字典、`账号 · 标题` 的裸字符串。后两种没有身份,就不带 `url` / `drop`(面板显示成
+        不可点、不可删),但那一条仍要列出来。"""
         reason = reason or "缺少正文，暂未导出；保留待补，后续同步会按退避时间重试"
         if not isinstance(item, dict):
             return {"title": str(item), "reason": reason, "pending": pending}
@@ -439,9 +381,8 @@ class WeChatLocalCollector:
         if link := str(item.get("link") or ""):
             out["url"] = link
         if aid := str(item.get("id") or ""):
-            # 面板原样回传这一份:这条到底怎么删只有采集器知道(见 `drop_item`)。
-            # **`link` 一起带上,它不是冗余**:库里已经没有这一行时,档案 ID 算不出
-            # 链接身份,而永久排除要记的正是那个身份(`exclusion_keys`)。
+            # 面板原样回传这一份(怎么删只有采集器知道,见 `drop_item`)。`link` 不是冗余:
+            # 库里已经没有这一行时,档案 ID 算不出永久排除要记的链接身份(`exclusion_keys`)。
             out["drop"] = {"channel": cls.name, "id": aid,
                            "account": str(item.get("account") or ""),
                            "link": link}
@@ -481,10 +422,8 @@ class WeChatLocalCollector:
                 display_name=str(row.get("display_name") or ""),
                 enabled=bool(row.get("in_crawl_config")),
                 detail=f"最近采集 {row.get('latest_crawl_at') or '—'}",
-                # 本机库读得动 ≠ 每个号都有推送,不能把全局可用伪装成逐号就绪。
-                # ready=None 让面板完全不显示那一列(见 Target.ready 的注释)。
-                # state 也留空:主干上它对每一行都是同一句话,43 行各挂一份等于
-                # 什么也没区分(`targets.js` 用 filter(Boolean) 把它整段摘掉)。
+                # 本机库读得动 ≠ 每个号都有推送,不能把全局可用伪装成逐号就绪:ready=None
+                # 让面板不显示那一列(见 Target.ready)。state 留空:它对每一行都是同一句话。
                 ready=None, state="", tone="",
             )
             for row in (data.get("accounts") or [])
@@ -554,12 +493,9 @@ class WeChatLocalCollector:
 
     def _drop_item(self, ref: dict) -> str:
         """这一篇永久不再采集:删掉它、把它的链接身份记进黑名单。
-
-        **身份只认 `id`,`account` 只用来核对。** CLI 那边拿 id 查出它真正的归属,
-        跟这里给的对不上就整个拒掉 —— 面板上那条明细和库里那一行必须是同一篇,
-        否则删下去的是另一个号的文章,而那是**不可恢复**的(连正文一起删)。
-        **幂等**:库里已经没有这一行时 CLI 照样返回成功 —— 但那条路要先拿出**排除
-        凭据**,拿不出来就拒;`link` 带过去正是为了让它算得出身份(见那边的注释)。
+        身份只认 `id`,`account` 只用来核对:CLI 拿 id 查出真正的归属,对不上就整个拒掉
+        (删错不可恢复,连正文一起删)。幂等:库里已经没有这一行时 CLI 照样返回成功,但要先
+        拿得出排除凭据,`link` 带过去就是为了让它算得出身份。
         """
         aid = str(ref.get("id") or "").strip()
         if not aid:

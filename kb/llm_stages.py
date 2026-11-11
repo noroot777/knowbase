@@ -1,21 +1,18 @@
 # -*- coding: utf-8 -*-
 """各个用到大模型的阶段,分别用哪家供应商的哪个模型。
 
-**硬约束在 `docs/decisions/llm-stages.md` 第一节 —— 改这块之前先读那一份。**
+硬约束见 `docs/decisions/llm-stages.md` 第一节,改这块之前先读。
 
 一个「阶段」= 代码里一处会调大模型的活:问答回答、意图规划、研究工具循环、
-收藏分诊、提取打标、条目化 gate/拆条目、wiki 综述、标签回填。以前这些散在
-各文件里写死字面量(`EXTRACT_MODEL = "gpt-5.5"`),换一个要翻五个文件;
-现在统一在 STAGES 注册,面板里每个阶段一个下拉。
+收藏分诊、提取打标、条目化 gate/拆条目、wiki 综述、标签回填。统一在 STAGES 注册,
+面板里每个阶段一个下拉。
 
-**provider 是显式存下来的,不是从 id 猜的**:同一个 id 在两家中转站都可能
-存在(`_provider_of` 按前缀猜 `gpt-*` 归 openai),猜错就是拿 A 家的 key 去
-打 B 家的站,报 401 还看不出为什么。面板里的选项按供应商分组,选谁就存谁。
+provider 是显式存下来的,不是从 id 猜的:同一个 id 在两家中转站都可能存在,猜错就是
+拿 A 家的 key 去打 B 家的站。面板里的选项按供应商分组,选谁就存谁。
 
 配置落在 kb.llm 的 `data/secrets.json` 的 `stages` 段:
     {"stages": {"extract": {"provider": "openai", "model": "gpt-5.5"}}}
-没配的阶段走 Stage.default(内置模型 id),default 为空的走 _auto()——
-两条兜底都原样保留了这套设置加进来之前的行为,不配等于没变。
+没配的阶段走 Stage.default(内置模型 id),default 为空的走 _auto()。
 """
 
 from __future__ import annotations
@@ -89,10 +86,8 @@ _BY_KEY = {s.key: s for s in STAGES}
 _CHEAP_HINTS = ("haiku", "mini", "flash", "lite", "nano", "spark")
 
 # ── 推荐档位 ─────────────────────────────────────────────────────────────
-# 面板上「推荐」那一行按档位在**实际可选的模型**里挑一个具体 id 出来,注册表里
-# 不写死 id:每家中转站开出来的型号不一样(内置默认表写的是 claude-sonnet-4-5,
-# 用户那边可能只有 claude-sonnet-4-6),写死一个十有八九不在候选里,那行就成了
-# 一句指不到任何选项的废话。命中顺序即偏好顺序。
+# 面板上「推荐」那一行按档位在实际可选的模型里挑一个具体 id,注册表里不写死 id
+# (每家中转站开出来的型号不一样,写死的多半不在候选里)。命中顺序即偏好顺序。
 _TIERS: dict[str, tuple[str, ...]] = {
     "cheap": _CHEAP_HINTS,
     "main": ("sonnet", "gpt-5.6", "gpt-5.5", "gpt-5", "gpt-4", "opus"),
@@ -133,11 +128,11 @@ def configured(key: str) -> dict | None:
 def set_stage(key: str, provider: str | None, model: str | None, **write_options) -> dict:
     """保存某阶段的模型。model 传空 = 清除该阶段的配置,回落到内置默认。
 
-    provider 留空时按模型 id 猜一把(命令行/老调用方便),猜不出来才报错——
-    面板永远显式传,因为猜错就是拿错家的 key。
+    provider 留空时按模型 id 猜一把(命令行/老调用方便),猜不出来才报错;面板永远
+    显式传,因为猜错就是拿错家的 key。
 
-    校验先做完,**改盘走 llm.update_settings**:它在锁内重读当前文件再改,
-    面板里连着改两个阶段时两次保存才会叠加,而不是后一次把前一次整个盖掉。
+    改盘走 llm.update_settings:它在锁内重读当前文件再改,连着两次保存才会叠加,
+    而不是后一次把前一次整个盖掉。
     """
     return set_stages({key: {"provider": provider or "", "model": model or ""}}, **write_options)
 
@@ -187,8 +182,8 @@ def _candidates(st: Stage) -> list[tuple[str, str]]:
 def recommended(st: Stage, candidates: list[tuple[str, str]] | None = None) -> str:
     """该阶段推荐用哪个模型,返回 "provider:model_id";挑不出来返回空串。
 
-    在这个阶段允许的候选里按档位关键词挑第一个命中的,**已配 key 的那几家优先**
-    ——推荐一个用不了的型号等于没推荐。挑不出来时面板退回 `_TIER_LABEL` 那句话。
+    在这个阶段允许的候选里按档位关键词挑第一个命中的,已配 key 的那几家优先。
+    挑不出来时面板退回 `_TIER_LABEL` 那句话。
     candidates 可将候选缩到某个预设的供应商和模型系列,阶段本身的供应商限制仍生效。
     """
     hints = _TIERS.get(st.rec)
@@ -206,7 +201,7 @@ def recommended(st: Stage, candidates: list[tuple[str, str]] | None = None) -> s
 
 
 def _auto(st: Stage) -> llm.Model | None:
-    """没配也没内置默认时的自动挑选。保留各阶段原来的挑法,行为不变。"""
+    """没配也没内置默认时的自动挑选。"""
     if st.auto == "first_with_key":
         with_key = [(p, m) for p, m in _candidates(st) if llm.has_key(p)]
         pick = with_key or _candidates(st)

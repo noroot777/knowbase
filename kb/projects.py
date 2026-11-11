@@ -69,15 +69,8 @@ def _load_entry(path: Path) -> dict | None:
 
 
 def _pick_url(urls: list[str]) -> str:
-    """多条记录的 project_url 可能不一致:优先仓库地址(仓库里再优先 github),
-    其次第一个非空。
-
-    「有没有仓库」必须和 `repo_host` 同一套口径。原来只认字面量 github.com,
-    于是一个工具在 A 文中被写成官网、B 文中给了 Hugging Face/Gitee 仓库时,
-    聚合结果取了官网——图谱那头的「只看有仓库」按聚合后的这一个 url 判,这个
-    条目就被当成没有仓库筛掉了,open-weight 模型那几个连开源项目图谱都进不去
-    (2026-09-22 第 1 轮审查发现,实测 7 个条目受影响)。
-    """
+    """多条记录的 project_url 不一致时:优先仓库地址(仓库里再优先 github),其次
+    第一个非空。「有没有仓库」必须和 `repo_host` 同口径(图谱的「只看有仓库」按它判)。"""
     from kb.repo_url import repo_host
 
     repos = [u for u in urls if repo_host(u)]
@@ -87,12 +80,7 @@ def _pick_url(urls: list[str]) -> str:
 
 
 def _promo_conn():
-    """给这一轮 _ensure 用的库连接;拿不到就返回 None(调用方一律降级)。
-
-    图鉴本来是「纯扫文件」的,加了软广过滤之后才需要库。库不在/schema 旧不该
-    让图鉴整个打不开,所以这里把异常吞掉,由 _promo_sig / _apply_promo 各自
-    按 conn is None 退回加这层之前的行为。
-    """
+    """给这一轮 _ensure 用的库连接;拿不到返回 None,调用方一律降级成「纯扫文件」。"""
     try:
         from kb import store
         return store.connect()
@@ -101,28 +89,10 @@ def _promo_conn():
 
 
 def _promo_sig(conn) -> tuple:
-    """影响 _apply_promo 的库状态签名,和文件签名一起决定缓存要不要重建。
+    """影响 _apply_promo 的库状态签名(条目文件的 mtime 看不见软广判定的变化)。
 
-    条目文件的 mtime 看不见软广判定的变化:补判改的是**原文**那一行
-    documents.promo_level,衍生条目文件一个字节都没动;hard 原文写回的
-    `flag/软广` 也写在原文 md 上。只按文件签名缓存的话,跑完
-    promo_backfill 刷新图鉴,刚判成 hard 的工具条目还在原地,除非重启服务
-    (第 1 轮审查发现)。
-
-    签名取的是**逐篇状态的摘要**,不是聚合量。聚合量会碰撞:按档位分组的
-    「计数 + MAX(promo_at)」在「两篇同一秒对调 hard/soft」时完全不变,可图鉴
-    该显示的卡片已经换了一张(第 2 轮审查发现)。promo_at 只到秒,一轮
-    backfill 六个并发同秒改判很常见,这不是理论情形。
-
-    摘要里是 (path, promo_level, url) 三元组:前两个决定「这篇是不是广告」,
-    url 决定「哪些衍生条目跟着它走」(promo_level_sql 按 url 回溯继承)。
-    promo_at 不进摘要——它变而结论没变时本来就不需要重建。
-    没判过的文档不进摘要,它们对图鉴没有影响;拿不到库时返回固定值,行为
-    退回加这层之前的样子。
-
-    每个图鉴请求都要算一遍,所以量过:1888 篇已判文档 8.0 ms,而同一次请求里
-    `_scan_sig` 扫 10213 个条目文件要 70.8 ms —— 摘要只占既有开销的一成,
-    不值得为省这几毫秒换成「逐行异或免排序」那种要额外论证的写法。
+    取逐篇 (path, promo_level, url) 的摘要,不取聚合量(计数 + MAX(promo_at) 在两篇
+    同秒对调档位时不变)。url 进摘要是因为衍生条目按它继承档位。拿不到库返回固定值。
     """
     if conn is None:
         return ()
@@ -143,14 +113,8 @@ def _promo_sig(conn) -> tuple:
 def _apply_promo(entries: list[dict], conn) -> list[dict]:
     """按软广判定过滤/标注条目:hard 的整条丢掉,soft 的打上标记。
 
-    图鉴是唯一不走 kb.search / kb.aggregate 的展示面(它按文件聚合,那个
-    「每工具多来源记录」的粒度只有文件层有),所以 promo_exclude_sql 那条
-    统一口径覆盖不到这里——一篇 hard 投放稿拆出来的工具条目原来照样在图鉴
-    里占一行。判定按条目自己的 path 查库,档位由 store.promo_level_sql 从
-    同 url 的原文继承(条目自己永远没判过)。
-
-    conn 为 None(库不在/查不动)时降级成「全部保留、不打标记」,和加这层
-    之前的行为一致。
+    图鉴按文件聚合,不走 kb.search / kb.aggregate,所以 promo_exclude_sql 管不到这里;
+    档位由 store.promo_level_sql 从同 url 的原文继承。conn 为 None 时全部保留、不打标记。
     """
     if not entries or conn is None:
         return entries
@@ -211,19 +175,15 @@ def _build(conn) -> tuple[list[dict], dict[str, dict]]:
             "first": es[-1]["published"][:10],
             "topics": display,
             "all_topics": ranked,
-            # 卡片角标:这个工具**每一条**记录都出自 soft 软广时才标。有一条
-            # 中立报道就不标——那说明它是被正经讨论过的,只是也有人恰饭。
+            # 卡片角标:这个工具每一条记录都出自 soft 软广时才标,有一条中立报道
+            # 就不标。
             "promo_soft": all(x.get("promo_level") == "soft" for x in es),
         }
     return entries, groups
 
 
 def _ensure() -> None:
-    """缓存签名 = 条目文件签名 + 软广判定签名,少一半都会漏更新。
-
-    一条连接同时喂给取签名和重建:重建本来就要查库,分开开两次等于每个图鉴
-    请求多付一次 connect(那里面还有 sqlite_vec 扩展加载和几条建表/建索引)。
-    """
+    """缓存签名 = 条目文件签名 + 软广判定签名,少一半都会漏更新。"""
     file_sig = _scan_sig()
     conn = _promo_conn()
     try:
@@ -256,13 +216,8 @@ def list_tools() -> dict:
 
 
 def all_groups() -> list[dict]:
-    """全部工具分组的 {**meta, "entries": [...]}(条目不含正文)。
-
-    给图谱这类「要一次拿到所有分组 + 每组出自哪些文章」的只读消费方用:
-    list_tools 只给 meta(没有条目明细),get_tool 会把每条的正文 md 读进来
-    (5000 多组逐个调等于把整棵条目树读一遍)。走同一份 _ensure 缓存,
-    软广过滤、分组口径都和图鉴完全一致。
-    """
+    """全部工具分组的 {**meta, "entries": [...]}(条目不含正文),给图谱这类要一次拿到
+    所有分组的只读消费方用。走同一份 _ensure 缓存,口径和图鉴一致。"""
     _ensure()
     return [{**g["meta"], "entries": g["entries"]} for g in _cache["groups"].values()]
 
@@ -282,10 +237,8 @@ def get_tool(norm: str) -> dict | None:
             text = None
         if text is not None:
             _fm, body = parse_frontmatter(text)
-            # 抽屉里这段正文是哪一版 —— 「收藏此段」回传它,落库前后端比一次
-            # (口径同 `/api/doc` 的 `version`,都走 `scanner.body_version`)。
-            # **按整份 text 算,不按下面去掉首行之后那一份**:后端是对着盘上
-            # 那一整个文件算的,少剥一行都对不上。
+            # 这段正文是哪一版(「收藏此段」回传,口径同 `scanner.body_version`)。
+            # 按整份 text 算,不按去掉首行之后那一份:后端是对着盘上整个文件算的。
             version = body_version(text)
         # 首行的出处引用(> 整理自… / > 转写自…)详情页自己展示 meta,去掉防重复
         lines = body.lstrip().split("\n")

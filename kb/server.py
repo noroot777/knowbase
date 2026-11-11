@@ -7,7 +7,7 @@
 问答记录写进 conversations/messages 表。
 每个请求独立开 SQLite 连接(WAL 模式),与后台索引/提取进程并存无碍。
 
-具体端点按功能拆在 kb/web/ 下,路由路径与拆分前一致:
+具体端点按功能拆在 kb/web/ 下:
     pages          /、/static、/graph、/doc/<path>  前端外壳与文章阅读页
     library_api    /api/search、/api/facets、/api/stats、/api/doc、/api/projects
     chat_api       /api/ask*、/api/conversations*、/api/notes

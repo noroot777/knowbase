@@ -1,40 +1,21 @@
 # -*- coding: utf-8 -*-
-"""手动收录的**非网页入口**:在终端(或任何能跑命令的地方)把链接收进知识库。
+"""手动收录的非网页入口:在终端(或任何能跑命令的地方)把链接收进知识库。
 
 入口是 `./kb.sh grab`,skill `kb-grab` 也打这一条。
 
-**这一层不做任何关于收录的判断。** 抓取、查重、重抓替换、起后半条链那一整套
-口径仍然只有 `kb/web/grab_api.py` 那一份(硬约束在
-`docs/decisions/link-grab.md` 第一节)。这里只做三件事:把参数变成那几条路的
-请求、**按真实事实收敛那句「写进知识库了没有」**、把结果说成终端上的一行话
-(或一行 JSON)。
+这一层不做任何关于收录的判断:抓取、查重、重抓替换、起后半条链的口径只有
+`kb/web/grab_api.py` 那一份(见 `docs/decisions/link-grab.md`)。这里只把参数变成请求、
+按真实事实收敛「写进知识库了没有」、把结果说成终端上的一行话(或一行 JSON)。
+不许进程内 import `kb.feeds.grab` 自己抓:管道跑在 kb-web 进程内,进程外抓完内容只停在
+feeds.db 里、检索不到。所以和面板那颗按钮打同一个接口,服务没起由 `kb.sh` 先起。
 
-**为什么不进程内 import `kb.feeds.grab` 自己抓:**
-① 查重那几档各自说什么、重抓怎么替换、起哪一轮,全在 grab_api 里 —— 进程内
-   再写一遍就是「同一个问题两处各判一遍」(元规则「口径只有一份」),而两处里
-   迟早有一处把「暂存下来了」说成「已经在知识库里了」。
-② **管道跑在 kb-web 进程内**:进程外抓完只能把内容留在 feeds.db 里,用户检索
-   不到,而他以为收进去了。所以这条路和面板上那颗按钮**打同一个接口**,服务
-   没起就先起服务(`kb.sh` 的 `cmd_grab` 里那道 `web_start`,口径同
-   `./kb.sh sync`)。
+「已存下」和「搜得到」是两件事:`/api/grab` 回的是「那一轮起跑了」,收尾要去问只读的
+`/api/grab/state`、按这一篇自己的事实落终态(口径同 `grab.js` 的 `grabCheckItem`)。
+回包没送达 ≠ 后端没存下来:去问一次 state,问不到就如实说「结果不确定,再投一次是
+安全的」(重投按 URL 去重)。
 
-**「已存下」和「搜得到」是两件事,终端上也要分开说**(同 grab_api 的模块说明):
-`/api/grab` 回的是「那一轮起跑了」,不是「这一篇进去了」。所以收尾去问
-`/api/grab/state`(只读)、按**这一篇自己**的事实落终态;整轮 export/index 双 ok
-只是旁证 —— vault 里那一篇被删掉而两个 hash 还相等时双 ok,而那一篇搜不到。
-这条收敛和界面那一侧(`kb/static/js/grab.js` 的 `grabCheckItem`)是同一条口径。
-
-**回包没送达 ≠ 后端没存下来。** 保存排在起管道之前,断线可能发生在它之后 ——
-说「这条没存下来」是在断言一件我们不知道的事。所以那一档去问一次只读的
-`/api/grab/state`,问不到就如实说「结果不确定,再投一次是安全的」(重投按 URL
-去重,`put_items` 的 `DO NOTHING` 挡着,内容不会变成两份)。
-
-纯标准库:这条路不该因为 venv 里缺什么而用不了(`kb.sh` 用 `$BOOT_PY` 跑它)。
-**同目录那三个文件和它是一套**(单文件 700 行的上限之下按职责拆的):通道层
-`grab_http.py`(打接口、把失败分两档)、输入层 `grab_input.py`(一行一条地址,
-掺了叙述文字就报错)、输出层 `grab_say.py`(每一档各说自己那句话)。要把这条路
-拷到别处用,四个文件一起拷(`tests/test_kb_grab_cmd.py` 的隔离夹具钉着这件事,
-少拷一份实测有红)。
+纯标准库(`kb.sh` 用 `$BOOT_PY` 跑它,不依赖 venv)。同目录的 `grab_http.py`(通道)、
+`grab_input.py`(输入)、`grab_say.py`(输出)和它是一套,拷到别处用要四个文件一起拷。
 """
 from __future__ import annotations
 
@@ -43,78 +24,50 @@ import sys
 import time
 from pathlib import Path
 
-# 这个脚本可能被当文件直接加载(`$BOOT_PY scripts/grab_cli.py`、测试里的
-# `spec_from_file_location`),所以把自己那一层的目录显式放进 sys.path —— 只靠
-# 「跑脚本时 sys.path[0] 是脚本目录」的那一条,测试那条加载方式就进不来。
+# 可能被当文件直接加载(`$BOOT_PY scripts/grab_cli.py`、`spec_from_file_location`),
+# 所以显式把本目录放进 sys.path。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from grab_http import (                                              # noqa: E402
     API_DEFAULT, GRAB_HTTP_SECONDS, READ_HTTP_SECONDS, ApiDown, ApiRefused,
     bad_api, get_state, normalize_api, pipeline_idle, post_grab, post_restore)
-# **输入层在 `grab_input.py`**:「这一行整个是不是一条地址」那一份判据、以及不是
-# 的时候怎么失败关闭,全在那边(这里只管「拿到地址之后做什么」)。
 from grab_input import (                                            # noqa: E402
     NotAnAddress, dedupe, whole_line)
-# **输出层在 `grab_say.py`**:每一档各说自己那句话、以及那一行 JSON 里透出哪几个
-# 事实,全在那边。`line_of` / `record_of` 在本模块里**照旧可见** —— 口径只有一份,
-# 引用方(含测试)不该因为它搬了家而各自去找新门。
+# 输出层在 `grab_say.py`;`line_of` / `record_of` 是有意的再导出,引用方从本模块取。
 from grab_say import _emit, line_of, record_of                       # noqa: E402,F401
 
-#: 等「写进知识库」那一步的默认上限。done 只要 export+index(不等 extract 调
-#: 模型),单条一般几秒。
+#: 等「写进知识库」那一步的默认上限。done 只要 export+index(不等 extract 调模型)。
 SETTLE_SECONDS = 120
 POLL_SECONDS = 1.0
-#: 一条最多替它重投几次恢复。**有上限**:某一条一直导不出去时,无限重投只会把
-#: 这件事变成一个不停起管道(那一轮带 extract、要调模型)的循环。
-#: **预算在发请求之前就扣**(见 `settle`):用「收到了 200 没有」判断远端那次写
-#: 到底发生没有是不可靠的 —— 请求已经生效而回包丢了的那次照样起了一轮同步。
+#: 一条最多替它重投几次恢复。必须有上限:一直导不出去的条目否则会变成不停起管道的循环。
+#: 预算在发请求之前就扣(见 `renew`):请求已生效而回包丢了的那次也要算数。
 MAX_RENEWS = 2
 
-#: 跑着的那个 kb-web 比代码旧时,收尾那句话要补的半句。**只提示,不代劳** ——
-#: 重启服务会打断正在跑的管道(口径同 `code_stale`:提示而不代劳,也不拦)。
+#: 跑着的 kb-web 比代码旧时,收尾那句话要补的半句。只提示,不代劳(重启会打断正在跑的管道)。
 _STALE_SERVER = ('；补这一步的接口跑着的那个 kb-web 还没有（它比代码旧）——'
                  '`./kb.sh restart` 之后再 `--state` 查一次')
 
 
 def renew(api: str, it: dict, *, timeout: float) -> None:
-    """让**服务端**按这一条自己的归属把后半条链补起来 —— `POST /api/grab/restore`。
+    """让服务端按这一条自己的归属把后半条链补起来 —— `POST /api/grab/restore`。
 
-    **不自己打 `/api/pipeline/run`。** 那条路要前端替后端决定「这一条属于哪个
-    来源」,而写死 `inbox` 在跨来源的那一刻就错了:一条推文被「大V观点」收过、
-    这一轮又没占到管道时,起一轮 `inbox` 的 export **一个字都不会动它**
-    (`pipeline_stages._per_channel` 按通道筛;真库 + 真 `sync.export` 实测:
-    `export('inbox')` 之后 `exported=false`,换 `export('social')` 才为 true)。
-    服务端那条路本来就是**按条目**恢复的:`grab_api._duplicate` 现查一次归属、
-    先把欠的那一步落实成 export 认得的形状(`reclaim_export` —— vault 里那一篇
-    被移走而两个 hash 还相等时,补跑的 export 压根选不中它),再按 `seen['kind']`
-    起那一轮。所以恢复的不变量留在服务端一处,这边不另写一份带固定来源的协议。
+    不自己打 `/api/pipeline/run`:那要这边替后端决定「这一条属于哪个来源」,写死 `inbox`
+    在跨来源时一个字都补不上。恢复的不变量留在服务端一处(`grab_api._duplicate`)。
 
-    **打的是 `/api/grab/restore` 这条独立路径,不是 `/api/grab` 加一个字段。**
-    `/api/grab` 的公开契约是「在就恢复、不在就抓一篇新的」,而「我刚才查到它还在」
-    不是写入那一刻它还在的保证 —— 不收窄的后果实测过:等待期间历史清理把那一行
-    删掉之后,这一次重投原地**重新抓了一遍**、把一条清理掉的 `rss` 文章重建成
-    `inbox`、正文换成这次抓到的,而命令行照旧退出 0。
+    打的是独立路径,不是 `/api/grab` 加一个字段:`/api/grab` 的契约是「在就恢复、不在就
+    抓一篇新的」,等待期间那一行被清理掉时重投会把它重新建出来。收窄必须在协议边界上
+    成立 —— 没重启的旧服务会忽略不认识的字段,而独立路径在那种服务上回 404,这边据此
+    到此为止。一样不带 `refetch`:恢复要补的是后半条链,不是换内容。
 
-    **收窄这件事必须在协议边界上成立,不能靠一个可选字段。** 布尔字段那一版在
-    同版服务上是对的,跨版本就不是:`kb.sh grab` 每次跑的是磁盘上的新 CLI,而
-    `web_start` 撞见已经跑着的服务就直接返回(代码比进程新只提示一句 `code_stale`,
-    按约定不代劳也不拦)。那个没重启的进程用的是旧 `GrabRequest`,Pydantic 默认
-    **忽略**不认识的键 —— 于是这道约束静默消失,它照旧抓一篇新的建进去(实测拿 `git show 5b70036:kb/web/grab_api.py` 的真模块实测:实发 1 次取页、
-    把清理掉的 `rss` 条目重建成 `inbox`)。独立路径在那种服务上**回 404**,
-    这边据此到此为止(不再试、如实说要重启),而不是被降级成一个会创建内容的动作。
-    **一样不带 `refetch`** —— 恢复要补的是后半条链,不是把内容换掉。
-
-    回包只用来看「起跑了没有」,**不覆盖 `it['res']`**:那里面存着本次动作的证据
-    (比如一次成功替换的 `replaced`),覆盖掉就等于把它忘了。
+    回包只用来看「起跑了没有」,不覆盖 `it['res']`(那里存着本次动作的证据,如 `replaced`)。
     """
-    it['renews'] += 1          # **预算在发请求之前扣**(见 MAX_RENEWS)
+    it['renews'] += 1          # 预算在发请求之前扣(见 MAX_RENEWS)
     try:
         it['renewed'] = post_restore(api, it['url'], timeout=timeout)
     except ApiRefused as e:
         if e.code == 404:
-            # 跑着的那个 kb-web 比代码旧,它没有这条路。**到此为止:不换回那条会
-            # 创建内容的路。** 库里那一份一个字节没动,所以这不是失败 —— 收尾那句
-            # 话里说清要重启(`_STALE_SERVER`)。
+            # 跑着的 kb-web 比代码旧、没有这条路。到此为止,不许换回那条会创建内容的路;
+            # 库里那一份没动,所以不算失败,收尾说清要重启(`_STALE_SERVER`)。
             it['renews'], it['no_restore'] = MAX_RENEWS, True
         raise
 
@@ -123,209 +76,126 @@ def renew(api: str, it: dict, *, timeout: float) -> None:
 
 def verdict(res: dict, state: dict | None, *, refetch: bool = False,
             acked: bool = True) -> tuple[str, str]:
-    """这一条此刻的终态词 + 那句话。**纯函数**,所有输出都过它。
+    """这一条此刻的终态词 + 那句话。纯函数,所有输出都过它。
 
-    **两种事实分开,不许互相顶替**:`res` 是**本次动作**的证据(换成了没有),
-    `state` 是**库里那一篇此刻**的样子(在不在、看得出是正文吗、搜得到吗)。
-    这条不变量展开就是下面四句,**每一句都对应过一次实测形态**:
+    两种事实分开,不许互相顶替:`res` 是本次动作的证据(换成了没有),`state` 是库里那一篇
+    此刻的样子(在不在、是不是正文、搜得到吗)。`res` 说不出「现在是什么」;`state` 说不出
+    「这一次结束了没有」(`acked=False` = 没拿到明确回答,库里的旧快照不许终结这一条),
+    也否认不了已确认发生过的写入。各分支的依据写在分支上。
 
-    - **`res` 说得出「这一次做了什么」,说不出「现在是什么」。** 回包里的
-      `content_ok` 是请求开始那一刻的质量;`replaced=false` 的典型成因正是别人在
-      这中间刚换好,那时它带的是人家换之前的旧判断。所以「库里现在是不是正文」
-      只认 `state`(没查过就先去查,见 `_settled`)。
-    - **「这一次换没换正文」说不出「这一篇交付完了没有」。** `replaced=false` 只
-      回答了动作那一问(内容相同 / 别人刚换过 / 重抓撞上关卡而旧正文完好 ——
-      `grab_api._recover` 三种结果都回这一个值),而那一篇**可能还欠导出和索引**。
-      实测形态:真端点 + 临时库,`content_ok=true`、`done=false`,终端说一句
-      「库里那一份没动」就 0 退出 —— 盘上一个 Markdown 文件都没有、恢复请求 0 次,
-      不是「等完还没索引」,是压根没人去起那一步。所以这一档只在 `done` 之后才用
-      `unchanged` 收口,欠着的照旧报 `pending` 并走恢复那条路。
-    - **`state` 说得出「现在是什么」,说不出「这一次结束了没有」。** 没拿到回包
-      (`acked=False`)时库里那一份旧快照不许终结这一条 —— 后端可能正停在取页中间,
-      随后把它换掉。
-    - **`state` 也否认不了已经确认发生过的写入。** 确认 `added`/`replaced`/
-      `duplicate` 之后再查到「库里没有这一行」,那是**之后被删了**(`gone`),
-      不是「一个字节都没写」(`failed`)。
-    - **反过来,「那一篇目前存在且可检索」也证明不了「本次替换完成」** ——
-      显式重抓的回包丢了而库里旧那一版本来就 `done`,只能停在不确定。
-
-    档位和界面那一侧(`grab.js` 的 `grabCheckItem`)一一对应:
-    - 内容本身不对排**最前面**:后面几步全做完也只是把一份看不出是正文的东西写
-      进知识库(同 `owing`)。但**这一档只认两种依据** —— 本次明确没换成**而且**
-      库里那一份确实不是正文,或者 `state` 说库里当前那一份不是正文;
-    - `done` → 真写进去了(按**这一篇自己**的事实,不是按那一轮的阶段结果);
-    - 库里有这一行、还没走完 → 如实说欠哪一步、下一步点哪儿;
-    - 库里压根没有这一行 → **要看本次那个动作终结了没有**(`acked`)才答得出。
-
-    `acked=False` 的意思是「这一次投递没拿到明确回答」(回包丢了 / 5xx / 断线)。
-    那时**库里没有这一行只说明这一刻还没有**,不说明那个动作以后不会写入 ——
-    实测形态:后端已经进入取页、投递连接断掉,此刻 `known=false`,而那次动作随后
-    真的保存成功并导出了一篇(实测)。所以这一档只能停在「不确定」。
+    档位和界面那一侧(`grab.js` 的 `grabCheckItem`)一一对应。
     """
-    # —— **先处理「这一行还在不在」**。库里已经没有它了,那么「这次没换成」
-    #    「库里那一份是正文」全都是在描述一篇**不存在**的文章(实测形态:重抓等待
-    #    期间同一篇被清理掉,终端照旧说「库里那一份没动」)。所以这一问排在所有
-    #    质量/替换的结论之前。
+    # 先处理「这一行还在不在」:库里没有它时,后面关于质量/替换的结论说的都是一篇不存在的文章。
     if state is not None and not state.get('known'):
         if not acked:
-            # **空快照证明不了「那次投递不会写入」。** 没拿到明确回答的那一次,
-            # 后端可能正停在取页/保存中间 —— 说「没收下」会让人立刻重投,而原动作
-            # 随后写进去就变成抓了两次(重抓那一档还会再动库里那一份)。
+            # 空快照证明不了「那次投递不会写入」:说「没收下」会让人立刻重投,
+            # 原动作随后写进去就变成抓了两次。
             return 'unknown', ('投出去了，这一刻库里还没有这一行 —— 那一次的回包'
                                '丢了，它可能还在抓；稍后 --state 再查一次，别急着'
                                '重投')
-        # 判据宽一点:`replaced` 这个键**存在**本身就证明后端对这一条做过替换尝试
-        # (它当时在库里),哪怕值是 False(没换成)。漏判的代价是把「收下过、现在
-        # 没了」说成「一个字节都没写、再投一次」,而反过来顶多多说一句。
+        # 判据宽一点:`replaced` 键存在(哪怕值是 False)就证明后端对这一条做过替换尝试、
+        # 它当时在库里。
         if (res.get('added') or res.get('duplicate')
                 or res.get('replaced') is not None):
-            # **已经确认发生过的保存,「现在没有了」否认不了。** 等待期间历史清理
-            # 或手工删除会把这一行拿走 —— 那是「之后被删了」,不是「一个字节都没
-            # 写」。报 `failed` 的代价是 skill 和那句话都在说后者,照它重投会原地
-            # 再抓一遍(而用户可能正是刚刚把它删掉的那个人)。
+            # 已确认发生过的保存,「现在没有了」是之后被删了:报 `failed` 会让人照着重投、
+            # 原地再抓一遍。
             return 'gone', ('这一条后端确认收下了，但现在库里已经没有这一行'
                             '了 —— 等待期间被清理或删掉了；还要的话再投一次')
         return 'failed', '库里没有这一行，这条没存下来；再投一次'
     if res.get('replaced') is False:
         if state is None:
-            # **缺当前证据时不发布质量结论。** 回包里那个 `content_ok` 是请求开始
-            # 那一刻的,而 CAS 没换成的典型成因正是**别人在这中间刚换好** —— 那时
-            # 它带的是人家换之前的判断。停在不确定,由 `_settled` 去查一次只读。
+            # 缺当前证据时不发布质量结论(回包里的 `content_ok` 是请求开始那一刻的):
+            # 停在不确定,由 `_settled` 去查一次只读。
             return 'unknown', '这次重抓没换成；库里那一份现在是什么样还没核到'
-        # 重抓没换成。**两个事实要分开**:库里那一份本身不是正文 → 还是
-        # `bad_content`(再 --refetch 一次有意义);内容相同或被别人换过 →
-        # `unchanged`,库里那一份完好,不许说成质量问题。
-        #
-        # **而「库里那一份现在是不是正文」只认 `state`。** 回包里的 `content_ok`
-        # 说的是**请求开始那一刻**的质量:CAS 没换成那一档的典型成因正是**别人在
-        # 这中间刚换好**,那时回包里带的是人家换之前的旧判断 —— 拿它报「看不出是
-        # 正文、加 --refetch 再来一次」就是让人去重抓一份**已经好了**的正文。
-        # 没查过 `state` 时这一档不许收口:`_settled` 会让它先去查一次。
+        # 重抓没换成,分两种:库里那一份本身不是正文 → `bad_content`(再 --refetch 有意义);
+        # 内容相同或被别人换过 → `unchanged`。是不是正文只认 `state`,不认回包。
         if not state.get('content_ok'):
             return 'bad_content', (res.get('detail')
                                    or '这次重抓没换成，库里那一份还是看不出是正文')
-        # 库里现在是正文。**不许转述回包里那句按旧质量写的话。**
-        #
-        # **而「这次没换上」和「这一篇交付完了」是两个维度**(见上面那条不变量):
-        # 只有走完整条链之后 `unchanged` 才是终态;还欠导出/索引的往下走到
-        # `pending`,由 `settle` 照它的归属走**只恢复、不创建**那条路补上。
+        # 库里现在是正文,不许转述回包里那句按旧质量写的话。只有 `done` 之后 `unchanged`
+        # 才是终态;还欠导出/索引的往下走到 `pending`,由 `settle` 走只恢复、不创建那条路。
         if state.get('done'):
             return 'unchanged', ('这次重抓没换成（抓到的内容相同，或者这期间已经'
                                  '有人换过）；库里那一份是正文，全文检索里搜得到')
     if state and state.get('known') and not state.get('content_ok'):
         if not acked:
-            # **这一份坏内容是动作开始之前的事实。** 没拿到回包的那一次可能正停在
-            # 取页中间、随后把它换掉 —— 凭它说「加 --refetch 再来一次」会让人在原
-            # 动作成功之前又投一次(实测:真后端随后 `replaced=true`、
-            # 新正文 `content_ok` 为真、真导出一篇,而 CLI 已经按旧快照 0 退出了)。
-            # 所以停在不确定,由 `_settled` 继续在预算内核实。
+            # 这份坏内容是动作开始之前的事实:没拿到回包的那一次可能随后把它换掉,
+            # 所以停在不确定,不许凭它叫人再投一次。
             return 'unknown', ('投出去了，回包丢了；库里那一份还是动作之前那一版'
                                '（看不出是正文），这一次换没换成核不出来 —— 稍后'
                                ' --state 再查一次，别急着重投')
         return 'bad_content', '加 --refetch 会重抓一次，确认得了就把它换掉'
     if res.get('content_ok') is False and not state and not res.get('replaced'):
-        # **换成了的那一档不许走这里。** 后端那一档(`_recover` 的成功分支)只更新
-        # `replaced` / `done` / `title`,回包里的 `content_ok` 仍是**库里旧那一份**
-        # 的判断 —— 拿它下结论就是用旧内容的质量否定新内容。
+        # 换成了的那一档不许走这里:那时回包里的 `content_ok` 仍是库里旧那一份的判断。
         return 'bad_content', res.get('detail') or '库里那一份看不出是正文'
     if state and state.get('done'):
         if refetch and not res:
-            # **「库里那一篇走完整条链了」证明不了这次替换成功。** 显式重抓的回包
-            # 丢了(5xx / 断线),而库里旧那一版本来就 `done` —— 照 `done` 报
-            # 「已写入知识库」就是把一件不知道的事说成已完成,而用户要的是**新**
-            # 那一篇。只读那一问答不出这件事,所以如实停在不确定。
+            # 显式重抓的回包丢了、而库里旧那一版本来就 `done`:证明不了这次替换成功,
+            # 不许报「已写入」,停在不确定。
             return 'unknown', ('库里那一份是走完整条链的，但这次重抓换没换成核不'
                                '出来；再 --refetch 一次是安全的（换不换得成由后端'
                                '那八道准入和 CAS 定）')
         label = '已经按这次重抓到的内容换掉了；' if res.get('replaced') else ''
         return 'saved', label + '全文检索里搜得到了'
     if state is None:
-        # 没能问到这一篇的事实。**不许替它下结论**。
+        # 没能问到这一篇的事实,不许替它下结论。
         return 'unknown', res.get('detail') or '没核到这一篇的结果'
     owes = state.get('owing') or '还没写进知识库'
-    # 重抓没换成那一条也会落到这儿(好正文、还欠后半条链)。**动作那个事实要留着**
-    # —— 不写这一句的话,一次明确要求的重抓会只剩一句「还没导出成笔记文件」,
-    # 看不出「我要的那次替换到底做了没有」。
+    # 重抓没换成那一条也会落到这儿(好正文、还欠后半条链):动作那个事实要留在话里。
     head = ('这次重抓没换成（库里那一份本来就是正文）；'
             if res.get('replaced') is False else '')
     return 'pending', head + owes + (state.get('resume') or '').replace('，', '；', 1)
 
 
 def _settled(it: dict) -> bool:
-    """这一条还用等吗。**判据是「本次那个动作终结了没有」,不只是档位那个词。**
+    """这一条还用等吗。判据是「本次那个动作终结了没有」,不只是档位那个词。
 
-    等的有四种:那一轮还没把它写进去(`pending`)、刚投出去还没核(`writing`)、
-    **没拿到明确回答**那两档(此刻库里还没有这一行、或者库里是动作之前那一份
-    坏内容)—— 后端可能正停在取页中间,预算内再问几次问得出来(实测:断线之后
-    那次保存/替换随后都成功了)、以及**还没拿 `state` 作证的 `bad_content`**。
-
-    **拿到了明确回答的 `unknown` 是终态**:它由「回包丢了,而只读那一问答出的是
-    库里旧那一版」产生,再等下去问到的还是同一个答案。预算用完时留在 `unknown`
-    照旧是如实的 —— 不许因为等不到就改口说「确定没存下」。
+    还要等的:`pending`、`writing`、没拿到明确回答的 `unknown`(后端可能正停在取页中间)、
+    还没拿 `state` 作证的 `bad_content`。拿到了明确回答、也核过 `state` 的 `unknown` 是终态;
+    预算用完时留在 `unknown`,不许因为等不到就改口说「确定没存下」。
     """
     status = it['status']
     if status == 'bad_content':
-        # **这一档要 `state` 作证。** 回包里的 `content_ok` 是请求开始那一刻的
-        # 质量,CAS 没换成那一档(别人刚换好)带的是旧判断 —— 凭它停下来就会让人
-        # 去重抓一份已经好了的正文。只读查一次很便宜,查完 `verdict` 自会重算。
         return it.get('state') is not None
     if status == 'unchanged':
-        # **「这次没换正文」不是「这一篇交付完了」**(同 `bad_content` 那条:终态
-        # 要有当前事实作证)。归并层已经只在 `done` 之后才给这个档,这儿再钉一道
-        # —— 「交付没完就不许停止等待和补写」这件事不该押在上游某一个分支上。
+        # 交付没完就不许停止等待和补写。和归并层重复的一道,有意不押在上游某一个分支上。
         return bool((it.get('state') or {}).get('done'))
     if status in ('saved', 'duplicate', 'failed', 'gone', 'not_tried'):
         return True
     if status == 'unknown':
-        # 两种都还问得出来:**没拿到明确回答**(后端可能正停在取页中间)、以及
-        # **还没拿 `state` 核过库里此刻的样子**(CAS 没换成那一档就落在这儿)。
-        # 预算用完时留在 `unknown` 照旧是如实的 —— 不许因为等不到就改口。
         return bool(it.get('acked', True)) and it.get('state') is not None
     return False
 
 
 def _left(deadline: float, cap: float) -> float:
-    """这一次请求最多还能等多久 —— **剩余预算和单次上限取小的那个**。
+    """这一次请求最多还能等多久:剩余预算和单次上限取小的那个。
 
-    不传预算的话 `--timeout 1` 会在一条慢 state 上等满单次上限(15 秒),一批很多条
-    还会累加:说出去的那个秒数就不是上限了(只有这一层能把它变成上限,因为超时是
-    逐请求的)。
-
-    **不抬底。** 抬到「至少 1 秒」等于预算耗尽之后每条还能再发一个一秒的请求,
-    N 条就是 N 秒 —— 返回 0 或负数,调用方据此**不发**这一次请求。
-
-    **它管得到的是「还发不发下一个请求」,管不到「一个已经发出的请求读多久」。**
-    传下去的那个数变成 socket 超时,而 socket 超时是**两次收包之间**的空闲上限:
-    对方每次都在超时之前喂一点数据的话,那一次 `resp.read()` 可以跨过预算的终点
-    才返回,随后主循环才重新看预算(实测,按代码推断未实测)。所以对外
-    那句话只能说「轮询的预算」,不能说成「整段等待的硬上限」——真要硬上限得让读取
-    本身也盯同一个绝对终点,那是另一件事(而且读到一半掐掉有自己的代价)。
+    不抬底:返回 0 或负数时调用方据此不发这一次请求(抬到「至少 1 秒」的话,预算耗尽后
+    每条还能再发一个请求)。它管的是「还发不发下一个请求」,管不到一个已发出的请求读多久
+    (socket 超时是两次收包之间的空闲上限),所以对外只能说「轮询的预算」,不是硬上限。
     """
     return min(cap, deadline - time.monotonic())
 
 
 def settle(api: str, items: list[dict], *, deadline: float) -> None:
-    """轮询到每条都有终态,或者等满。**原地改 items**。
+    """轮询到每条都有终态,或者等满。原地改 items。
 
-    **问不出来的那一轮不重算档位。** `get_state` 失败时保持原档继续等 —— 拿
-    `state=None` 去重算,会让「本次已经换成、只是这一次没问到」被旧 `content_ok`
-    判成 `bad_content` 并当场停止等待(新正文明明已经换好了)。
+    问不出来的那一轮不重算档位:拿 `state=None` 去重算会把「已经换成、只是这次没问到」
+    判成 `bad_content` 并停止等待。
 
-    **管道空着而还有没写进去的 → 让服务端按那一条的归属补一次**(`renew`):批量
-    投递时第二条起必然撞上第一条那一轮,它们的内容在库里却没人替它们跑 export。
-    一轮只补一条:那一轮是该来源的全量待办,同来源的其余几条跟着一起带上;**跨来源
-    的那几条**在后面的轮次里各自补(所以不许把它们合成一次写死来源的补跑)。
+    管道空着而还有没写进去的 → 让服务端按那一条的归属补一次(`renew`)。一轮只补一条:
+    那一轮是该来源的全量待办,同来源的其余几条一起带上,跨来源的在后面的轮次各自补
+    (不许合成一次写死来源的补跑)。
 
-    超时不谎报:最后一次问到的事实就是那句话(`pending` 自带「欠哪一步 + 去哪儿
-    点一次」)。
+    超时不谎报:最后一次问到的事实就是那句话。
     """
     while True:
         waiting = [it for it in items if not _settled(it)]
         if not waiting:
             return
         for it in waiting:
-            # **每一次请求之前都看一眼预算**,不是整批查完才看:一批 N 条慢查询
-            # 否则会各自等满自己那一份,说出去的秒数就不是上限了。
+            # 每一次请求之前都看预算,不是整批查完才看:否则 N 条慢查询各等各的,
+            # 说出去的秒数就不是上限了。
             budget = _left(deadline, READ_HTTP_SECONDS)
             if budget <= 0:
                 return
@@ -334,8 +204,7 @@ def settle(api: str, items: list[dict], *, deadline: float) -> None:
             except RuntimeError:
                 continue              # 这一轮问不出来:保持原档,别拿 None 重算
             it['state'] = fresh
-            # 回包丢了的那一条,标题只有只读这一问答得出来(N2):别让一条确认
-            # 存下的结果带着空标题交给调用方。
+            # 回包丢了的那一条,标题只有只读这一问答得出来。
             it['title'] = it['title'] or fresh.get('title') or ''
             it['status'], it['detail'] = verdict(it['res'], fresh,
                                                  refetch=it['refetch'],
@@ -348,11 +217,8 @@ def settle(api: str, items: list[dict], *, deadline: float) -> None:
             return
         if pipeline_idle(api, timeout=budget) is True:
             for it in waiting:
-                # **只给「库里有这一行、就差后半条链」的那几条补** —— 包括**重抓
-                # 没换成、而库里那一份是好正文还欠导出/索引**的那一条(归并层把它
-                # 判成 `pending` 正是为了走到这儿)。别的那两档(回包丢了还在核实、
-                # 内容不对)压根没有可补的那一步,去求一次恢复只会白占预算,而服务端
-                # 那条路本来就会拒。
+                # 只给 `pending`(库里有这一行、就差后半条链)的补;别的档没有可补的那一步,
+                # 服务端也会拒,只会白占预算。
                 if it['status'] != 'pending' or it['renews'] >= MAX_RENEWS:
                     continue
                 budget = _left(deadline, GRAB_HTTP_SECONDS)
@@ -369,31 +235,21 @@ def settle(api: str, items: list[dict], *, deadline: float) -> None:
 
 
 def new_item(url: str, *, refetch: bool = False) -> dict:
-    """一条输入的结果对象。
-
-    **先把它建好、放进列表,再去打接口**:通道断在半路时它已经在列表里了,所以
-    「一条输入对一条结果」这个契约在失败路径上也成立 —— 少了它的后果是 stdout
-    一个字都没有(单条)、或者出问题那一条连同后面几条**一声不响地消失**(批量),
-    而 skill 被告知「只按 status 汇报」时手里压根没有 status。
-    """
+    """一条输入的结果对象(调用方先把它建好放进列表,再去打接口)。"""
     return {'url': url, 'res': {}, 'state': None, 'status': 'not_tried',
             'detail': '还没投 —— 前面那一条就打不通服务了', 'title': '',
             'refetch': bool(refetch), 'renews': 0,
-            # **本次那个动作终结了没有**(拿到 200 回包、或者被 4xx 明确拒了)。
-            # 没终结的时候,「库里此刻没有这一行」说明不了它以后不会写入 ——
-            # 见 `verdict` 的 `acked` 和 `_settled`。
+            # 本次那个动作终结了没有(拿到 200 回包、或被 4xx 明确拒了);见 `verdict` 的 `acked`。
             'acked': False}
 
 
 def collect(api: str, it: dict) -> None:
-    """投一条,**原地填充** `it`。回包落地即为初始档位(还要不要等由 `settle` 定)。"""
+    """投一条,原地填充 `it`。回包落地即为初始档位(还要不要等由 `settle` 定)。"""
     url = it['url']
     try:
         it['res'] = post_grab(api, url, it['refetch'])
     except ApiDown as down:
-        # **回包没送达 ≠ 后端没存下来**(保存排在起管道之前,断线可能发生在它
-        # 之后)。去问一次只读那一问;问得到就照事实说,问不到才把通道那句话抛
-        # 上去 —— 说「这条没存下来」是在断言一件我们不知道的事。
+        # 回包没送达 ≠ 后端没存下来:去问一次只读那一问,问不到才把通道那句话抛上去。
         try:
             it['state'] = get_state(api, url)
         except RuntimeError:
@@ -407,59 +263,46 @@ def collect(api: str, it: dict) -> None:
             it['detail'] = '连接断在半路：' + it['detail']
         return
     except ApiRefused as e:
-        # 4xx 那一句就是「为什么没收下 + 下一步」,原样交给用户。**这一档动作终结
-        # 了**:那八道准入排在写库之前,拒了就一个字节都没写。
+        # 4xx 那一句就是「为什么没收下 + 下一步」,原样交给用户。这一档动作终结了:
+        # 准入排在写库之前,拒了就一个字节都没写。
         it['status'], it['detail'] = 'failed', str(e)
         it['acked'] = True
         return
     it['acked'] = True          # 拿到明确回答了:下面几档都按它说的算
     res = it['res']
     it['title'] = res.get('title') or ''
-    # **顺序就是判据的优先级,不许按 `content_ok` 先判。** 重抓**换成了**那一档
-    # (`_recover` 的成功分支)只更新 `replaced` / `done` / `title`,`content_ok`
-    # 仍是**库里旧那一份**的判断 —— 先看它就会把一次成功的替换说成「看不出是
-    # 正文」,而且不去等它写进知识库(用户那一次重抓于是永远停在「没换成」)。
+    # 顺序就是判据的优先级,不许按 `content_ok` 先判:重抓换成了的那一档,回包里的
+    # `content_ok` 仍是库里旧那一份的判断。
     if res.get('replaced') is False:
-        # 明确没换成。**这一档此刻还不算终态**:库里那一份现在是不是正文只有
-        # `state` 说得准(回包里那个 `content_ok` 是请求开始时的),所以先落档、
-        # 由 `settle` 查一次只读再重算(`_settled` 的 `bad_content` 那一条)。
+        # 明确没换成,此刻还不算终态:库里那一份是不是正文要 `settle` 查一次 `state` 再重算。
         it['status'], it['detail'] = verdict(res, None)
     elif res.get('pipeline'):
-        # started / busy:两档都要收敛(busy 那一档靠 `settle` 让服务端补一次)。
-        # 重抓换成了的那一档也在这里 —— 它起的是同一条后半链。
+        # started / busy 两档都要收敛(busy 靠 `settle` 让服务端补一次);重抓换成了的也在这里。
         it['status'], it['detail'] = 'writing', res.get('detail') or ''
     elif res.get('content_ok') is False:
         # 内容不对、而且没起任何一轮:这一档要人再动一次手。
         it['status'], it['detail'] = verdict(res, None)
     elif res.get('duplicate') is True and res.get('done') is True:
-        # 幂等那一档(`grab_api._duplicate` 的 `done` 分支):库里那一行走完整条链
-        # 了,这一次不占管道。**这句话要正面证据**,不能按「少了 pipeline 这个字段」
-        # 推 —— 那不是证据,一个不相干的回包(或者端点将来多一个分支)会被说成
-        # 「早就在知识库里了」而 `done=false`,一次核实都没发生。
+        # 幂等那一档:库里那一行走完整条链了,这一次不占管道。要正面证据(`duplicate` 且
+        # `done`),不能按「少了 pipeline 这个字段」推。
         it['status'], it['detail'] = 'duplicate', res.get('detail') or ''
     else:
-        # 既没起管道、也拿不出「它已经走完整条链」的证据。**不替它下结论**:
-        # `verdict` 在没有 `state` 时给 `unknown`,`_settled` 会去只读问一次事实
-        # 再重算(通道层挡得住缺字段的回包,这一档兜的是语义上自相矛盾的那种)。
+        # 既没起管道、也没有「走完整条链」的证据:不替它下结论,`verdict` 给 `unknown`,
+        # `_settled` 会去只读问一次再重算。
         it['status'], it['detail'] = verdict(res, None)
 
 
 def recheck(api: str, it: dict) -> None:
-    """`--state`:**只读**问一句这一条此刻在知识库里是什么状态,原地填充 `it`。
-
-    不发抓取、不起管道、不写一个字节 —— 「这篇我存过吗」是随时问得出的事实。
-    """
+    """`--state`:只读问一句这一条此刻在知识库里是什么状态,原地填充 `it`。不抓取、不起管道、不写。"""
     try:
         it['state'] = state = get_state(api, it['url'])
     except ApiRefused as e:
-        # 4xx:多半是「这一串不是一条链接」(`grab.normalize` 那句话)。原样转述,
-        # 而不是抛一个 traceback 给人看 —— 一批地址里混进一行脏数据是常事。
+        # 4xx:多半是「这一串不是一条链接」。原样转述,不抛 traceback。
         it['status'], it['detail'] = 'failed', str(e)
         return
     except ApiDown as down:
-        # **「现在查不到」不是「还没投」。** 只读这一问压根没有投递这个动作 ——
-        # 留着 `not_tried` 那句默认文案(「前面那一条就打不通服务了」)时,第一条
-        # 查询失败会被说成一件不存在的事,而用户问的是「这篇我存过吗」。
+        # 「现在查不到」不是「还没投」:只读这一问没有投递这个动作,不许留着 `not_tried`
+        # 那句默认文案。
         it['status'] = 'unknown'
         it['detail'] = f'现在查不到，不能确定这篇存过没有:{down}'
         raise
@@ -479,38 +322,22 @@ def recheck(api: str, it: dict) -> None:
 def _targets(args: argparse.Namespace) -> list[str]:
     """命令行上/标准输入里要收的那几条。`-` = 从标准输入读。
 
-    **两处都是「地址由调用方给定,原样交给后端」,一个字符都不动。** 地址合不合法
-    只有 `grab.normalize` 那一份口径说得准,而在这儿做有损的改写,代价是把一个
-    **合法**地址改坏:`…/wiki/函数（数学）`(中文维基的条目名真的带着一对全角括号)
-    剥掉尾巴就成了 `…/wiki/函数`,而**那一页也真的存在** —— 收进来的于是是另一篇
-    文章;末尾带 `;` `,` `:` 的地址同理。`--refetch` 和 `--state` 走同一条解析,
-    所以那还会连带认错「要替换哪一篇」「要查哪一篇」。
-
-    **参数那一侧不校验形状**:把一句话当参数给进来的人,会拿到后端那句明确的
-    「这不是一条链接」—— 一条输入一条结果,不牵连别人。**标准输入那一侧要校验**
-    (`_from_stdin`):它是一整段文字,不校验就得猜哪几行是地址,而那正是这条入口
-    刻意不做的事(理由见 `grab_input` 的模块说明)。
+    地址由调用方给定,原样交给后端,一个字符都不动:合不合法只有 `grab.normalize` 说得准,
+    剥尾部标点会把合法地址改成另一篇真实存在的文章。参数那一侧不校验形状(后端会逐条回
+    「这不是一条链接」);标准输入那一侧要校验(`_from_stdin`)。
     """
     out: list[str] = []
     for raw in args.url:
         out.extend(_from_stdin() if raw == '-' else [raw.strip()])
-    # **去重那一份口径在输入层**(`grab_input.dedupe`):按出现顺序、集合判在不在。
-    # 这边再写一遍 `not in out` 就是同一个判据两处各一份,而那种写法在成百上千条
-    # 互不相同的地址上是平方级的比较。
+    # 去重的口径在输入层(`grab_input.dedupe`),这边不再写一遍。
     return dedupe(out)
 
 
 def _from_stdin() -> list[str]:
-    """标准输入:**一行一条地址**,逐行原样交出去。
+    """标准输入:一行一条地址,逐行原样交出去。
 
-    **空行跳过**(文件末尾那个换行、段与段之间的空行都是常态,不是错)。前后空白
-    剥掉 —— 那不是地址的一部分。**余下每一行都得整个就是一条地址**,否则
-    `NotAnAddress`:退出 2、指出是第几行、**一个请求都不发**。
-
-    **这里不从一段文字里挑链接** —— 挑地址是调用方(大模型)那一步的活,而「这一段
-    结构真正表达的目标是哪一条」的判据等于 CommonMark 规范。整件事的理由、以及
-    「不合格的那一行为什么是报错而不是跳过或原样发」,都在 `grab_input` 的模块
-    说明里。
+    空行跳过,前后空白剥掉;余下每一行都得整个就是一条地址,否则 `NotAnAddress`
+    (退出 2、指出第几行、一个请求都不发)。不从一段文字里挑链接,理由见 `grab_input`。
     """
     out: list[str] = []
     for no, line in enumerate(sys.stdin.read().splitlines(), 1):
@@ -539,43 +366,31 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--timeout', type=float, default=SETTLE_SECONDS,
                    help=f'等「写进知识库」的轮询预算,最多多少秒'
                         f'(默认 {SETTLE_SECONDS:.0f})')
-    # `kb.sh` 在起服务**之前**拿它校验一次参数:`--help`、拼错的选项、少给链接都
-    # 不该先起一个守护进程(worktree 里那道闸门还会抢在前面,连帮助都拿不到)。
-    # 这一档不读标准输入、不发一个请求。
+    # `kb.sh` 在起服务之前拿它校验一次参数(`--help`、拼错的选项不该先起守护进程);
+    # 这一档不读标准输入、不发请求。
     p.add_argument('--parse-only', action='store_true', help=argparse.SUPPRESS)
     args = p.parse_args(argv)
-    # **打错的 `--api` 是参数错,不是「投出去了而结果未知」**:它会在 Request 构造
-    # 那一步抛 ValueError,穿过通道层那套归一化(实测满屏 traceback、stdout 空)。
-    # 排在 `--parse-only` **之前** —— `kb.sh` 拿那一档预检参数,所以这一句也能让
-    # 它别为一个打错的地址先起一个守护进程。
+    # 打错的 `--api` 是参数错(否则在 Request 构造那一步抛 ValueError、穿过通道层)。
+    # 排在 `--parse-only` 之前,`kb.sh` 的预检才挡得住它。
     if why := bad_api(args.api):
         print(why, file=sys.stderr)
         return 2
     if args.parse_only:
-        # **把最终生效的那个地址报回去。** `kb.sh` 据它决定要不要起本机那份服务:
-        # `--api` 指到别处时,它那道 worktree 闸门和 `web_start` 管的是**另一个**
-        # 服务(实测形态:worktree 里会在连上用户给的地址之前就 die,主检出
-        # 则多起一份用户压根不需要的守护进程)。**装配口径只有一份** —— 默认值由
-        # `kb.sh` 用 `--api` 传进来,用户自己写的那个照 argparse 的规矩覆盖它,所以
-        # 打出来的就是真正会被请求的地址:**和 `_request` 共用同一份规范化**
-        # (`normalize_api` —— 协议名小写那一步少不了,`HTTP://…` 是合法写法而
-        # 外壳那道 case 是大小写敏感的,见那边的说明)。
+        # 把最终生效的地址报回去:`kb.sh` 据它决定要不要起本机那份服务(`--api` 指到别处
+        # 时不该起)。和 `_request` 共用同一份规范化(`normalize_api`,协议名小写少不了)。
         print(normalize_api(args.api))
         return 0
 
     try:
         urls = _targets(args)
     except NotAnAddress as e:
-        # **「这一行不是一条地址」是参数错,一个请求都不发。** 跳过它等于断言
-        # 「这几行没有地址」,而用户要收的那一条可能正夹在里面 —— 退出 2、指出是
-        # 第几行,用户看得见、改一下再来(见 `grab_input.NotAnAddress`)。
+        # 「这一行不是一条地址」是参数错,一个请求都不发:跳过它可能正好漏掉要收的那一条。
         print(f'{e}', file=sys.stderr)
         return 2
     if not urls:
         print('没给出要收录的链接', file=sys.stderr)
         return 2
-    # **一条输入一个结果对象,先全建好。** 下面任何一步断在半路,输出里都还有
-    # 它那一行(`not_tried` / `unknown`),不会静默漏条。
+    # 一条输入一个结果对象,先全建好:下面任何一步断在半路,输出里都还有它那一行。
     items = [new_item(url, refetch=args.refetch) for url in urls]
     broken = ''
     for it in items:
@@ -593,16 +408,14 @@ def main(argv: list[str] | None = None) -> int:
             it['status'] = 'pending'
             it['detail'] = it['detail'] or '正在写入知识库，稍后 --state 查一次'
         if it.get('no_restore'):
-            # 补后半条链那条路在跑着的那个服务上还不存在(它比代码旧):内容在库里,
-            # 所以档位照旧,但要说清下一步在哪儿 —— 不说的话这几条只是「还没写进
-            # 知识库」,看不出是因为服务没重启。
+            # 补后半条链那条路在跑着的服务上还不存在(它比代码旧):档位照旧,
+            # 但要说清下一步是重启。
             it['detail'] = (it['detail'] + _STALE_SERVER).lstrip('；')
     _emit(items, args.json)
     if broken:
         print(f'打不通 kb-web({args.api}):{broken}\n'
               '服务没起就 ./kb.sh start;起着的话看一眼 ./kb.sh logs', file=sys.stderr)
-    # **非 0 的判据是「这一条此刻没在知识库里躺好」**,不是「出错了」:`gone`
-    # (确认收下过、现在被删了)照样要人看一眼,所以也算。
+    # 非 0 的判据是「这一条此刻没在知识库里躺好」,不是「出错了」:`gone` 也算。
     bad = [it for it in items
            if it['status'] in ('failed', 'unknown', 'not_tried', 'gone')]
     return 1 if bad else 0

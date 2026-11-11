@@ -1,25 +1,17 @@
 # -*- coding: utf-8 -*-
 """挂起等人看一眼的那几条原文 —— 列出来,或者把其中几条放回补抓队列。
 
-**这是「证据不足」那一档的人工出口。** 准入判出「我没能确认这一页哪一段是这一篇
-的正文」时(`grab_page.Admission.unsure`:份额、拒绝说明样板、内容确认不了这三
-道),补抓既不写库、也不扣「对方真拦着/真连不上」那份重试预算 —— 它一次就挂起,
-把那半句话记在 `feed_items.fulltext_hold` 上等人看。**没有这个出口那一列就是摆设**
-(审查第 1 轮点的就是这一条:状态落了盘,而人既看不到也恢复不了)。
+这是「证据不足」那一档的人工出口:准入判出「没能确认这一页哪一段是这一篇的正文」时
+(`grab_page.Admission.unsure`),补抓不写库、也不扣重试预算,一次就挂起,把那半句话记在
+`feed_items.fulltext_hold` 上等人看。不自动再试:同一张页面、同一套判据,答案不会变,
+而扣预算的后果是静默退回摘要。
 
-**为什么不是「再自动试两次」**:再敲同一扇门不会让我们知道得更多 —— 同一张页面、
-同一套判据,答案不会变。而扣掉那份预算的后果是三轮之后**静默**退回摘要:面板上
-再没有任何痕迹,而它和「对方真拦着」的区别恰恰是**我们并不知道**那一页是什么。
+判据只有一处(`fulltext.held` / `fulltext.release`),网页那两个端点
+(`GET /api/intake/{kind}/held`、`POST /api/intake/{kind}/held/release`)和这个脚本都过它。
 
-**同一份判据只有一处**(`fulltext.held` / `fulltext.release`),网页那两个端点
-(`GET /api/intake/{kind}/held`、`POST /api/intake/{kind}/held/release`)和这个
-脚本都过它 —— 两处各写一遍 SQL 的话,其中一头迟早漏掉「这条订阅还开着补抓吗」
-那一条,于是报了「已恢复 1 条」而它压根回不到队列。
-
-**这个脚本不起服务、不碰 vault、不发一个请求。** 它只读 `feeds.db` 的那几列,
-`--release` 那一下的判据待在 UPDATE 自己的 WHERE 里(元规则),所以和 kb-web 里
-正在跑的那一轮补抓并发安全:那期间已经补到全文的条目放行不了,`rowcount==0` 就是
-「不用管了」。恢复之后**下一轮同步**会再抓它(`./kb.sh sync`),这里不替它跑。
+这个脚本不起服务、不碰 vault、不发一个请求,只读 `feeds.db` 的那几列。`--release` 的判据
+待在 UPDATE 自己的 WHERE 里,和正在跑的补抓并发安全:期间已经补到全文的条目放行不了,
+`rowcount==0` 就是「不用管了」。恢复之后下一轮同步会再抓它,这里不替它跑。
 """
 import argparse
 import sys
@@ -66,10 +58,9 @@ def main(argv=None) -> int:
         return 2
 
     if args.release:
-        # **按 key 恢复时不限来源**:用户手里只有那串 key(上面列出来的那一行),
-        # 让他再想一遍它属于哪个来源是没有意义的。判据在 `release` 自己的 WHERE 里。
+        # 按 key 恢复时不限来源:用户手里只有那串 key。判据在 `release` 自己的 WHERE 里。
         done = fulltext.release(args.release)
-        # **报实际写入结果,不报计划长度**(元规则)。少的那几条照实说清为什么。
+        # 报实际写入结果,不报计划长度;少的那几条说清为什么。
         print(f'已放回队列 {done} 条（给了 {len(args.release)} 个 key）')
         if done < len(args.release):
             print('  少的那几条:已经补到全文、key 不存在,或者那条订阅关掉了补抓')
