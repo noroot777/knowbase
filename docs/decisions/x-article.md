@@ -1,8 +1,8 @@
 # X 长文(Article)的正文补全与地址识别
 
-管 `kb/feeds/x_article.py`(取一次长文正文:接口、浏览器后路、Draft.js 渲染)和它拆出去的几份:
-`x_article_shape.py`(回包结构判定与块级零件)、`x_article_links.py` / `x_article_nest.py`(地址识别与起点
-判据)、`x_article_js.py` 加扩展目录里的 `x_article_read.js`(读文章页的脚本)、人工补长文
+管 `kb/feeds/x_article.py`(取一次长文正文:接口、回包结构判定、浏览器后路、Draft.js 渲染)和它拆出去的两份
+`x_article_links.py` / `x_article_nest.py`(地址识别与起点判据)、扩展目录里的 `x_article_read.js`(读文章页的
+脚本)、人工补长文
 (`x_article_capture.py`、`kb/web/x_article_capture_api.py`)、存量回填 `scripts/x_article_backfill.py`。
 
 ## 硬约束
@@ -120,7 +120,7 @@
 
 回归 `tests/test_x_article_fidelity.py`。
 
-### 主路回包:结构判定(`x_article_shape.py`)
+### 主路回包:结构判定(`_rows` … `_must_block` 那一族)
 
 - **第三方回包的结构异常一律留在接口边界内**,否则 `AttributeError` 一路漏出 `fetch` → `fill` → `harvest`
   的账号隔离,后面的账号一个都不同步。两道各有射程:
@@ -218,7 +218,7 @@
 ### 读页脚本与快照判定只有一份
 
 - **读文章页的 JS 住在采集扩展目录里**(`kb/static/browser-extension/knowbase-capture/x_article_read.js`),
-  `x_article_js.py` 只把那个文件原样读进来、绑回 `x_article._READ_JS`。人工补长文要在人自己的浏览器里跑
+  `x_article.py` 只把那个文件原样读进来、绑成 `_READ_JS`。人工补长文要在人自己的浏览器里跑
   **同一段**脚本,而扩展只拿得到它自己目录下的文件。**别在任何一侧再抄一份**:两份就是「这一页读出来是
   什么」的两份口径,同一篇长文从两条路进来长成两个样子。
 - **快照怎么判(身份、`back`、正文块)只有 `x_article.read_snapshot` 一份**,`browser_fetch` 轮询时和人工
@@ -488,7 +488,7 @@
 
 ### 文件拆分与再导出
 
-- 拆出去的几份(`x_article_js.py`、`x_article_shape.py`、`x_article_links.py`、`x_article_nest.py`)全是纯
+- 拆出去的两份(`x_article_links.py`、`x_article_nest.py`)全是纯
   函数 / 纯数据、没有模块级可变状态、没有被任何测试打桩。**`API` / `PAGE_WAIT` / `BROWSER_FALLBACK` /
   `MAX_CHARS` 连同 `render` / `fetch` / `request` 一个都不许搬出 `x_article.py`** —— 它们被
   `patch.object(x_article, …)` 改过,搬走之后打桩只改到一份副本。

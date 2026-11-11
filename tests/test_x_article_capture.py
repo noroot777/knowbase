@@ -28,7 +28,7 @@ from kb import browser_capture
 from kb.collectors import FetchScope
 from kb.feeds import grab, registry as reg, sync, x_article, x_channels, x_post
 from kb.feeds import x_article_capture, x_intake_store as store
-from kb.feeds.x_article_js import SOURCE
+from kb.feeds.x_article import READ_JS_FILE as SOURCE
 from kb.web import browser_capture_api, grab_api, x_article_capture_api
 from tests.test_x_guest import GuestBase, status
 

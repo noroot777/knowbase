@@ -1,5 +1,5 @@
 // 读一次 X 文章页的那段脚本。**两个消费方共用这一份字节**:
-// - `kb/feeds/x_article_js.py` 读进来交给 `x_article.browser_fetch`(登录通道的后路,经 CDP eval);
+// - `kb/feeds/x_article.py` 读进来交给 `x_article.browser_fetch`(登录通道的后路,经 CDP eval);
 // - 采集扩展的 `x_capture.js` 用 `chrome.scripting.executeScript({files})` 在人自己打开的长文页上跑它
 //   (人工补长文,见 `docs/decisions/x-article.md`)。
 // 两边各抄一份的话,「这一页读出来的正文是什么」就有两份口径 —— 同一篇长文从两条路进来长成两个样子,
