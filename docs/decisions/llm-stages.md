@@ -84,7 +84,9 @@
 
 - **`llm.chat` 的失败有类型**:`CallFailed`(`RuntimeError` 的子类,文案照旧「GPT/Claude 调用失败: …」,所以
   `except RuntimeError` 的调用方不用动)和它的子类 `Unavailable`(毛病在服务那一侧:408/409/425/429、5xx、连不上、
-  超时、**回包里没有 choices**)。判据只有 `llm._service_side` 一份;要按「等它恢复就好 / 这份请求自己不行」分流的
+  超时、**回包里没有 choices**)。其中**没等到回复**的那一档(超时、408/504/524、空回包且不带报错)是再下一层的
+  `NoReply`:服务没有明说是它的事,太长或被滤空的内容也是这个样子,归属要调用方另找证据;其余是服务明说的,
+  不许算在内容头上。判据只有 `llm._service_side` / `llm._silent` 各一份;要按「等它恢复就好 / 这份请求自己不行」分流的
   调用方认类型,不许去匹配文案。`whole=True` 时回复被长度上限截断按 `CallFailed` 抛,缺省不开。
 
 回归 `tests/test_llm_stages.py`。模型组面板的页面探针已按仓库主人决定删除(见 `test-tiers.md`「已删的浏览器

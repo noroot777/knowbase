@@ -75,15 +75,23 @@ class CallFailed(RuntimeError):
 
 
 class Unavailable(CallFailed):
-    """毛病在服务那一侧:限流、5xx、连不上、超时、回包里没有内容。
+    """毛病在服务那一侧,而且是服务自己说的:限流、5xx、连不上、回包里带着它的报错。
 
-    和这一次发过去的内容无关,换个时候原样再发多半就成 —— 调用方据此决定这次
-    失败算不算在这条内容头上(见 `kb.feeds.translate` 的记账)。
+    和这一次发过去的内容无关,换个时候原样再发多半就成 —— 调用方不许把这种失败算在
+    这条内容头上(见 `kb.feeds.translate` 的记账)。别的请求成不成改变不了这一次的归属。
+    """
+
+
+class NoReply(Unavailable):
+    """没等到回复:超时、回包里什么都没有。多半也是服务的事,但服务没有明说 —— 一条长到
+    必然超时、或被上游滤成空的内容也是这个样子。算不算在内容头上,调用方要另找证据。
     """
 
 
 #: 状态码里说「稍后再试」的那几个;5xx 另算。
 _RETRY_LATER = frozenset({408, 409, 425, 429})
+#: 状态码里其实是「等太久了」的那几个(口径同连接层的超时)。
+_TIMED_OUT = frozenset({408, 504, 524})
 
 
 def _service_side(error: Exception) -> bool:
@@ -99,8 +107,23 @@ def _service_side(error: Exception) -> bool:
     return isinstance(error, (httpx.TransportError, TimeoutError, ConnectionError))
 
 
+def _silent(error: Exception) -> bool:
+    """服务那一侧的失败里,「没等到回复」的那一档(`NoReply`)。"""
+    if isinstance(error, CallFailed):
+        return isinstance(error, NoReply)
+    status = getattr(error, "status_code", None)
+    if isinstance(status, int):
+        return status in _TIMED_OUT
+    if any(c.__name__ == "APITimeoutError" for c in type(error).__mro__):
+        return True
+    import httpx
+    return isinstance(error, (httpx.TimeoutException, TimeoutError))
+
+
 def _failure(label: str, error: Exception) -> CallFailed:
-    kind = Unavailable if _service_side(error) else CallFailed
+    kind = CallFailed
+    if _service_side(error):
+        kind = NoReply if _silent(error) else Unavailable
     return kind(f"{label} 调用失败: {error}")
 
 
@@ -509,7 +532,7 @@ def chat(prompt: str, model, max_tokens: int = 8192, timeout: int = 180,
 
     model 可以是下拉传来的 id 字符串,也可以是 llm_stages.stage_model() 给的
     Model(供应商已定死)。失败统一抛 `CallFailed`(RuntimeError 的子类,上层转
-    502),含 provider 便于定位;毛病在服务那一侧时是它的子类 `Unavailable`。
+    502),含 provider 便于定位;毛病在服务那一侧时是它的子类 `Unavailable`(没等到回复的是 `NoReply`)。
 
     `whole=True`:回复撞上长度上限被截断时按失败抛,不把半截当成品交回去。
     """

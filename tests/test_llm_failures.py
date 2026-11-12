@@ -76,7 +76,7 @@ class FailureKindTests(unittest.TestCase):
 
     def test_an_empty_choices_list_says_so(self):
         self.reply = lambda request: httpx.Response(200, json={**chat_reply(), "choices": []})
-        with self.assertRaisesRegex(llm.Unavailable, "回包里没有内容"):
+        with self.assertRaisesRegex(llm.NoReply, "回包里没有内容"):
             self.ask()
 
     def test_overload_and_rate_limit_are_the_service(self):
@@ -84,8 +84,10 @@ class FailureKindTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.reply = lambda request, status=status: httpx.Response(
                     status, json={"error": {"message": "网关故障"}})
-                with self.assertRaisesRegex(llm.Unavailable, "网关故障"):
+                with self.assertRaisesRegex(llm.Unavailable, "网关故障") as caught:
                     self.ask()
+                # 服务明说是它的事:不落进「没等到回复」那一档(那一档可能算在内容头上)。
+                self.assertNotIsInstance(caught.exception, llm.NoReply)
 
     def test_a_dropped_connection_and_a_timeout_are_the_service(self):
         def refuse(request):
@@ -94,10 +96,20 @@ class FailureKindTests(unittest.TestCase):
         def stall(request):
             raise httpx.ReadTimeout("timed out", request=request)
 
-        for reply in (refuse, stall):
+        for reply, silent in ((refuse, False), (stall, True)):
             with self.subTest(reply=reply.__name__):
                 self.reply = reply
-                with self.assertRaises(llm.Unavailable):
+                with self.assertRaises(llm.Unavailable) as caught:
+                    self.ask()
+                # 连不上是明说的;超时是没等到回复(太长的内容也是这个样子)。
+                self.assertIs(silent, isinstance(caught.exception, llm.NoReply))
+
+    def test_a_gateway_that_gave_up_waiting_is_a_timeout(self):
+        for status in (408, 504, 524):
+            with self.subTest(status=status):
+                self.reply = lambda request, status=status: httpx.Response(
+                    status, json={"error": {"message": "等太久了"}})
+                with self.assertRaisesRegex(llm.NoReply, "等太久了"):
                     self.ask()
 
     def test_a_rejected_request_is_not_the_service(self):

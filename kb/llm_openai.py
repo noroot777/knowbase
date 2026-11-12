@@ -35,15 +35,17 @@ def _reply_error(response) -> str:
 def complete(client, model_id: str, prompt: str, max_tokens: int,
              conversion_enabled: bool, whole: bool = False) -> str:
     """`whole`:回复撞上长度上限时按失败抛(见 `llm.chat`)。"""
-    from kb.llm import CallFailed, Unavailable
+    from kb.llm import CallFailed, NoReply, Unavailable
 
     response = _create(client, model_id, prompt, max_tokens, conversion_enabled)
     if conversion_enabled:
         # 中转站出毛病时会回一个 200、里面却没有 choices(多半带一个 error 字段)。
-        # 那是它那一侧的事,不是这份 prompt 的事。
+        # 带着报错的是它那一侧的事;什么都没带的说不准(内容被滤空也是这个样子)。
         choices = getattr(response, "choices", None)
         if not choices:
-            raise Unavailable(_reply_error(response) or "回包里没有内容")
+            if told := _reply_error(response):
+                raise Unavailable(told)
+            raise NoReply("回包里没有内容")
         cut = choices[0].finish_reason == "length"
         text = choices[0].message.content
     else:

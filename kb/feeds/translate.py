@@ -305,9 +305,9 @@ def _fail(key: str, error: Exception, seen: tuple[str, str], *,
     """记一次失败。返回记上了没有 —— 判据同 `_save`:基于旧正文的请求失败了,不该记在
     换过来的新内容头上(会白耗它的重试额度)。
 
-    `outage`:失败出在模型服务那一侧,而且收尾时服务确实不通(见 `translate_pending` 的
-    `settle`)。那时最多占掉一次额度(`max(translate_tries, 1)`):服务停多久都不会把
-    内容推出队列;留一次而不是零次,因为「失败过」全仓按 `translate_tries>0` 认。
+    `outage`:这次失败不算在内容头上(判据见 `translate_pending` 的 `settle`)。那时最多
+    占掉一次额度(`max(translate_tries, 1)`):服务停多久、限流多少轮都不会把内容推出
+    队列;留一次而不是零次,因为「失败过」全仓按 `translate_tries>0` 认。
     """
     tries = 'max(translate_tries,1)' if outage else 'translate_tries+1'
     with reg.db() as c:
@@ -376,13 +376,26 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
 
     from kb import llm
     down = threading.Event()
+    # 连着几条败在服务那一侧。在工作线程里、失败发生的那一刻就数:结果是按取数顺序交回
+    # 主循环的,排在前面的一条请求还没回来时,后面的失败主循环一条都看不见。
+    streak, tally = [0], threading.Lock()
+
+    def answered(error=None) -> None:
+        with tally:
+            streak[0] = streak[0] + 1 if error else 0
+            if not error:                            # 有一条回来了:服务是通的
+                down.clear()
+                summary['outage'] = ''
+            elif streak[0] >= OUTAGE_AFTER and not down.is_set():
+                down.set()
+                summary['outage'] = str(error)[:300]
 
     def one(item):
         """调模型。失败就地记错。
 
         第四个值是「这一条的写回落下了吗」:失败由 `_fail` 现场回答;成功的实际写入方
         是主循环里的 `_save`,这里给 True;服务那一侧的失败给 None,等主循环的 `settle`
-        知道服务通不通之后再记。
+        定下来算在谁头上之后再记。
         """
         if _state.get('stop_requested') or down.is_set():
             return item, None, None, True
@@ -397,12 +410,15 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
             return item, None, _SHELVED, True
         try:
             # 闸交到每一笔调用之前(`_permit`)。
-            return item, *translate_item(item, model, allowed), True
+            done = translate_item(item, model, allowed)
+            answered()
+            return item, *done, True
         except Shelved:
             # 译到一半被搁置:一个字都不写,额度和错误不动;已到手的几块就地丢掉
             # (存一半比不存更坏)。
             return item, None, _SHELVED, True
         except llm.Unavailable as e:
+            answered(e)
             return item, None, e, None
         except Exception as e:                       # noqa: BLE001 - 逐条隔离
             return item, None, e, _fail(item['key'], e, input_version(item))
@@ -417,26 +433,24 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
         summary['failed_keys'].append(item['key'])
         summary['errors'].append(failure(item, error, kind, 'translate'))
 
-    # 败在服务那一侧、还没定下来算在谁头上的那几条。判据是「服务此刻通不通」:之后这
-    # 一轮有条目译成了,或收尾时 `_alive` 有人答 —— 服务是通的,毛病在这一条自己,
-    # 照常计次;都没有就是服务停了,不该由这些内容各赔额度。
+    # 败在服务那一侧、还没定下来算在谁头上的那几条。**每一次请求的归属由它自己的错误
+    # 说了算**:服务明说是它的事(`llm.Unavailable`:限流、5xx、连不上)就永远不算在内容
+    # 头上 —— 别的条目译成了只说明另一次请求在另一个时刻成了。只有没等到回复的那一档
+    # (`llm.NoReply`:超时、空回包)要看「服务此刻通不通」:之后这一轮有条目译成了,或
+    # 收尾时 `_alive` 有人答,毛病多半在这一条自己(太长、被滤空),照常计次;都没有就是
+    # 服务停了。
     waiting: list = []
 
     def settle(outage: bool) -> None:
         for item, error in waiting:
-            note(item, error, _fail(item['key'], error, input_version(item), outage=outage))
+            spared = outage or not isinstance(error, llm.NoReply)
+            note(item, error, _fail(item['key'], error, input_version(item), outage=spared))
         waiting.clear()
-        if not outage:                               # 在途的那一条回来了:服务是通的
-            down.clear()
-            summary['outage'] = ''
 
     with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix='translate') as pool:
         for item, title_zh, result, recorded in pool.map(one, rows):
             if isinstance(result, Exception) and recorded is None:
                 waiting.append((item, result))
-                if len(waiting) >= OUTAGE_AFTER and not down.is_set():
-                    down.set()
-                    summary['outage'] = str(result)[:300]
             elif isinstance(result, Exception):
                 note(item, result, recorded)
             elif result is _SHELVED:
@@ -453,9 +467,14 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
                 settle(outage=False)                 # 回包是到了的,服务是通的
             if progress:
                 progress(summary['done'] + summary['failed'] + len(waiting), len(rows))
-    if waiting:
-        # 被叫停的那一轮不问:拿不准就不计次。
-        settle(outage=bool(_state.get('stop_requested')) or not _alive(model))
+    if any(isinstance(error, llm.NoReply) for _, error in waiting):
+        # 只有没等到回复的那一档要问;被叫停的那一轮不问:拿不准就不计次。
+        alive = not _state.get('stop_requested') and _alive(model)
+        if alive:
+            answered()
+        settle(outage=not alive)
+    else:
+        settle(outage=True)
     return summary
 
 

@@ -1,10 +1,11 @@
-"""模型服务停了的那几轮,不许把内容的翻译额度赔光。
+"""模型服务出毛病的那几轮,不许把内容的翻译额度赔光。
 
-被测的那件事(`translate.translate_pending` 的记账):一次失败出在服务那一侧
-(`llm.Unavailable`)、而且服务确实不通,它**最多占掉一次额度** —— 服务停几天、
-同步跑几轮,内容都还排在队列里,恢复之后自己补上。反过来两边都钉:服务是通的
-(同一轮里别的条目译成了,或者收尾时问的那一句有人答),或者失败不在服务那一侧,
-照旧一次一次计、试满就按原文入库。
+被测的那件事(`translate.translate_pending` 的记账):**每一次请求的归属由它自己的错误说了
+算**。服务明说是它的事(`llm.Unavailable`:限流、5xx、连不上)就**最多占掉一次额度** ——
+服务停几天、限流多少轮,旁边有没有别的条目译成,内容都还排在队列里,恢复之后自己补上。
+只有没等到回复的那一档(`llm.NoReply`:超时、空回包)要另看服务通不通:通着(同一轮里
+别的条目译成了,或者收尾时问的那一句有人答)就是这一条自己的,照旧一次一次计、试满按
+原文入库;不通就同样只占一次。失败不在服务那一侧的照旧每轮计次。
 
 脚手架借 `test_translate_retry.RetryCase`(临时 registry + 临时 vault + 一份
 隔离的阶段状态),它自己不带 test 方法。
@@ -19,6 +20,7 @@ from kb.feeds import registry as reg, translate
 from tests.test_translate_retry import OK, RetryCase
 
 DOWN = llm.Unavailable('Claude 调用失败: 503 no available account')
+STALL = llm.NoReply('Claude 调用失败: Request timed out.')
 
 
 class OutageCase(RetryCase):
@@ -73,16 +75,38 @@ class OutageAccountingTests(OutageCase):
             translate.translate_pending('rss')
         self.assertEqual(1, translate.stuck('rss')['failed'])
 
-    def test_a_service_failure_next_to_a_success_is_the_items_own(self):
-        # 同一轮里别的条目译成了,说明服务是通的:这一条的失败照常计次,不然一条
-        # 长到必然超时的内容会永远排在队首。
+    def test_a_refusal_next_to_a_success_is_still_not_the_items(self):
+        # 间歇性限流的常态:这一条撞上 503,同一轮里别的条目译成了。别的请求成了只说明
+        # 另一次请求在另一个时刻成了 —— 连着撞几轮,它都还排着队,服务一松就补上。
+        self.put('Unlucky post', 'Body that keeps hitting the overloaded gateway.')
+        unlucky = [True]
+
+        def chat(prompt, *a, **k):
+            if 'overloaded gateway' in prompt and unlucky[0]:
+                raise DOWN
+            return OK
+
+        with patch.object(llm, 'chat', chat):
+            for n in range(translate.MAX_TRIES + 2):
+                self.put(f'Lucky post {n}', f'Lucky body {n} in English.')
+                summary = translate.translate_pending('rss')
+                self.assertEqual((1, 1), (summary['done'], summary['failed']))
+            self.assertEqual(1, self.row('Unlucky post')['translate_tries'])
+            self.assertEqual(1, translate.pending('rss'), '只撞过服务故障的条目被推出了队列')
+            unlucky[0] = False
+            translate.translate_pending('rss')
+        self.assertEqual('中文正文。', self.row('Unlucky post')['body_zh'])
+
+    def test_a_timeout_next_to_a_success_is_the_items_own(self):
+        # 反过来那一边:没等到回复、而同一轮里别的条目译成了 —— 服务是通的,这一条照常
+        # 计次,不然一条长到必然超时的内容会永远排在队首。
         self.put('Always times out', 'Body that the provider chokes on.')
         self.put('Fine post', 'Body that translates fine.')
         self.mark_failed('Always times out', tries=1)            # 失败优先:它先被取
 
         def chat(prompt, *a, **k):
             if 'chokes on' in prompt:
-                raise llm.Unavailable('Claude 调用失败: Request timed out.')
+                raise STALL
             return OK
 
         with patch.object(llm, 'chat', chat):
@@ -101,7 +125,7 @@ class OutageAccountingTests(OutageCase):
 
         def chat(prompt, *a, **k):
             if 'chokes on' in prompt:
-                raise llm.Unavailable('Claude 调用失败: Request timed out.')
+                raise STALL
             return '在的'
 
         with patch.object(llm, 'chat', chat):
@@ -121,7 +145,7 @@ class OutageAccountingTests(OutageCase):
                 probes.append(prompt)
                 return '在的'
             pipeline_state._state['stop_requested'] = True
-            raise DOWN
+            raise STALL
 
         with patch.object(llm, 'chat', chat):
             translate.translate_pending('rss')
@@ -129,15 +153,32 @@ class OutageAccountingTests(OutageCase):
         self.assertEqual(1, self.row('Interrupted')['translate_tries'])
 
     def test_without_a_success_the_same_item_keeps_its_count(self):
-        # 上一条的另一边:同样是 tries=1 的条目、同样的失败,只是服务确实不通 ——
-        # 额度原样不动。
-        self.put('Already failed once', 'Body in English.')
-        self.put('Another post', 'Another body in English.')
-        self.mark_failed('Already failed once', tries=1)
-        with patch.object(llm, 'chat', Mock(side_effect=DOWN)):
+        # 上一条的另一边:同样是 tries=1 的条目、同样没等到回复,只是服务确实不通(收尾问的
+        # 那一句也没人答)—— 额度原样不动。明说的拒绝不用问,同样不动。
+        for error in (STALL, DOWN):
+            with self.subTest(error=type(error).__name__):
+                self.put(f'Already failed once {error}', 'Body in English.')
+                self.put(f'Another post {error}', 'Another body in English.')
+                self.mark_failed(f'Already failed once {error}', tries=1)
+                with patch.object(llm, 'chat', Mock(side_effect=error)):
+                    translate.translate_pending('rss')
+                self.assertEqual(1, self.row(f'Already failed once {error}')['translate_tries'])
+                self.assertEqual(1, self.row(f'Another post {error}')['translate_tries'])
+
+    def test_a_refusal_does_not_need_the_closing_question(self):
+        # 明说的拒绝归谁不看服务此刻通不通,收尾那一句不用问(少花一次调用)。
+        self.put('Refused', 'Body in English.')
+        asked = []
+
+        def chat(prompt, *a, **k):
+            if 'Body in English' not in prompt:
+                asked.append(prompt)
+                return '在的'
+            raise DOWN
+
+        with patch.object(llm, 'chat', chat):
             translate.translate_pending('rss')
-        self.assertEqual(1, self.row('Already failed once')['translate_tries'])
-        self.assertEqual(1, self.row('Another post')['translate_tries'])
+        self.assertEqual(([], 1), (asked, self.row('Refused')['translate_tries']))
 
     def test_a_failure_that_is_not_the_service_counts_every_round(self):
         self.put('Rejected', 'Body the provider rejects.')
@@ -198,6 +239,34 @@ class OutageBreakerTests(OutageCase):
                                   " AND translate_error=''").fetchone()[0]
         self.assertEqual(self.TOTAL - len(calls), untouched)
         self.assertEqual(self.TOTAL, translate.pending('rss'))
+
+    def test_a_slow_request_at_the_head_does_not_hide_the_failures_behind_it(self):
+        # 结果按取数顺序交回主循环:排在前面的一条迟迟不回时,后面的失败主循环一条都
+        # 看不见。熔断要在失败发生的那一刻数,不然故障那一轮照样把整批请求发完。
+        for n in range(self.TOTAL):
+            self.put(f'Post {n}', f'Body {n} in English.')
+        started, everyone_in, calls = [], threading.Event(), []
+
+        class State(dict):
+            # 每一条派发时都先问一句停没停:借它数「派发过几条」,全派发完再放行那条慢的。
+            def get(self, key, default=None):
+                started.append(key)
+                if len(started) >= OutageBreakerTests.TOTAL:
+                    everyone_in.set()
+                return super().get(key, default)
+
+        def chat(prompt, *a, **k):
+            calls.append(prompt)
+            if len(calls) == 1:
+                everyone_in.wait(timeout=30)
+            raise DOWN
+
+        with patch.object(translate, '_state', State()), \
+                patch.object(translate, 'OUTAGE_AFTER', 2), \
+                patch.object(llm, 'chat', chat):
+            summary = translate.translate_pending('rss')
+        self.assertLessEqual(len(calls), 1 + 2 + translate.WORKERS)
+        self.assertEqual(self.TOTAL - len(calls), summary['left'])
 
     def test_a_healthy_round_never_trips_it(self):
         for n in range(self.TOTAL):
