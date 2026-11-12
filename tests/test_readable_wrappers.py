@@ -6,7 +6,11 @@
 `field-label-hidden`、`overflow-hidden`、`content-sidebar-wrap`…)被按名字整个剔掉了。
 
 两边都钉:该读出来的读得出、而且读出来的是正文那一块;评论区、作者卡、同意弹窗、
-藏起来的备用文案哪怕占了页面大半也照旧不当正文;第一遍读得出的页面结果一个字不变。
+藏起来的备用文案哪怕占了页面大半也照旧不当正文。
+
+**「第一遍读出了字」不等于读对了**(`NonEmptyIsNotProofTests`):正文那一层被剔掉之后,旁边
+一段够长的站点简介会被当成正文收下 —— 断言落在「拿到的是不是文章那一块」上。反过来钉:
+页面用 `<article>` 圈出了正文而大块在圈外、两遍读到的是同一段话的两份,都照旧用第一遍的。
 """
 import sys
 import unittest
@@ -26,6 +30,8 @@ PROSE = ' '.join(f'Sentence number {n} of the essay says something plain and spe
                  for n in range(30))
 ASIDE = ' '.join(f'Remark {n} left by a visitor who has opinions about the essay.'
                  for n in range(60))
+INTRO = ' '.join(f'Note {n} about the publication and the people who keep it running.'
+                 for n in range(12))
 
 
 def page(name: str) -> str:
@@ -119,8 +125,8 @@ class WhoMayWrapTests(unittest.TestCase):
         self.assertEqual('', readable.extract(
             wrap('class="Layout Layout--sidebar"', f'<div hidden="">{template}</div>')))
 
-    def test_a_page_that_reads_the_first_time_is_not_reopened(self):
-        # 第一遍读得出就用第一遍的:旁边那个更大的「widget-area」不会被放行进来。
+    def test_a_bigger_block_beside_the_article_is_not_let_in(self):
+        # 页面用 `<article>` 圈出了正文:圈外那个「widget-area」再大也是外围,不会被放行进来。
         html = (f'<html><body><article>{paragraphs(PROSE)}</article>'
                 f'<div class="widget-area">{paragraphs(ASIDE)}</div></body></html>')
         text = readable.extract(html)
@@ -136,6 +142,63 @@ class WhoMayWrapTests(unittest.TestCase):
             f'<html><body><div hidden="" id="S:1">{legal}</div></body></html>')
         self.assertEqual('', body)
         self.assertIn('版权', why)
+
+
+class NonEmptyIsNotProofTests(unittest.TestCase):
+    """第一遍剔掉了装着页面大半文字的那一层、却还剩下够长的一段:剩下的不一定是正文。"""
+
+    def test_the_site_blurb_does_not_stand_in_for_the_article(self):
+        html = (f'<html><body><div class="layout-sidebar"><article><h1>The essay</h1>{paragraphs(PROSE)}'
+                f'</article></div><section>{paragraphs(INTRO)}</section></body></html>')
+        text = readable.extract(html)
+        self.assertIn('Sentence number 7', text, '文章不见了,收下的是旁边的站点简介')
+        self.assertNotIn('Note 3', text)
+
+    def test_the_article_is_kept_when_nothing_on_the_page_is_marked_up(self):
+        # 没有 `<article>` 可认时读到的可以是连着简介的一整块,但文章不许丢。
+        for outer in ('{}', '<main>{}</main>'):
+            with self.subTest(outer):
+                html = '<html><body>' + outer.format(
+                    f'<div class="content-sidebar-wrap">{paragraphs(PROSE)}</div>'
+                    f'<section>{paragraphs(INTRO)}</section>') + '</body></html>'
+                self.assertIn('Sentence number 7', readable.extract(html))
+
+    def test_a_wrapper_cut_out_of_the_article_itself_is_put_back(self):
+        # 那一层是从 `<article>` 里面剔走的:圈在说它属于文章,剩下的页脚小字不是正文。
+        html = (f'<html><body><article><div class="has-sidebar">{paragraphs(PROSE)}</div>'
+                f'<div>{paragraphs(INTRO)}</div></article></body></html>')
+        self.assertIn('Sentence number 7', readable.extract(html))
+
+    def test_the_same_words_rendered_twice_keep_the_clean_copy(self):
+        # 流式渲染:藏着的那份是干净正文,渲染出来的那份夹着页面部件、整段还在读屏标题里重复
+        # 一遍。两遍读到的是同一段话,用第一遍的。
+        html = (f'<html><body><div hidden="" id="S:1">{paragraphs(PROSE)}</div>'
+                f'<div class="app-sidebar-layout"><p>Log in to follow along</p><h1>{PROSE}</h1>'
+                f'<section>{paragraphs(PROSE)}</section></div></body></html>')
+        text = readable.extract(html)
+        self.assertIn('Sentence number 7', text)
+        self.assertNotIn('Log in', text)
+        self.assertEqual(1, text.count('Sentence number 7 '))
+
+    def test_a_hidden_body_is_not_traded_for_an_unrelated_block(self):
+        # 第二遍不读藏着的内容,它选中的那块(一段告示)跟被放行的那一层(一大片导航链接)没有
+        # 关系:换过去就是拿告示顶掉流式渲染的正文。
+        links = ''.join(f'<a href="/topic/{n}">Topic number {n} in the long site directory</a> '
+                        for n in range(240))
+        notice = paragraphs(INTRO[:460])
+        html = (f'<html><body><div hidden="" id="S:1">{paragraphs(PROSE) * 3}</div>'
+                f'<div class="sidebar-layout">{links}</div><div>{notice}</div></body></html>')
+        # 前提:第一遍选中的只有藏着的那块,第二遍读得出那段告示(否则这条什么都没验)。
+        self.assertNotIn('Note 3', readable._extract(html, lenient=False)[0])
+        self.assertIn('Note 3', readable._extract(html, lenient=True)[0])
+        self.assertIn('Sentence number 7', readable.extract(html))
+
+    def test_comments_holding_most_of_the_page_still_do_not_reopen_it(self):
+        html = (f'<html><body><section>{paragraphs(PROSE)}</section>'
+                f'<div class="post-comments">{paragraphs(ASIDE)}{paragraphs(ASIDE)}</div></body></html>')
+        text = readable.extract(html)
+        self.assertIn('Sentence number 7', text)
+        self.assertNotIn('Remark', text)
 
 
 if __name__ == '__main__':

@@ -300,10 +300,31 @@ _NEVER_WRAPS = re.compile(
 _HIDDEN_NAMES = frozenset('hidden offscreen sr-only screen-reader skip'.split())
 # 一个容器装着页面上这么大比例的文字,就不是外围部件。
 _WRAP_SHARE = 0.5
+# `_strip` 留给 `_extract` 的两个记号。第二遍:被 `_wraps` 放行的容器身上打 `_SPARED`(选中的
+# 正文跟它有没有关系);第一遍:这样的容器照剔,在它父节点上打 `_LOST`(它是从谁里面剔走的)。
+_SPARED = 'data-kb-spared'
+_LOST = 'data-kb-lost'
+# 第二遍的结果里有这么大比例是第一遍没有的字,才算「第一遍把正文剔掉了」(见 `_adds`)。
+_NEW_SHARE = 0.5
+_SHINGLE = 8
+
+
+def _adds(text: str, known: str) -> float:
+    """`text` 里有多大比例的内容是 `known` 里没有的。按 8 个字一截比,不分语言、不看排版。
+
+    同一段话在页面上出现两份(藏着的流式正文和它渲染出来的那份、给读屏器的整段标题)时接近 0;
+    两块不相干的文字接近 1。
+    """
+    def cuts(value: str) -> set[str]:
+        flat = ' '.join(value.split()).lower()
+        return {flat[at:at + _SHINGLE] for at in range(max(1, len(flat) - _SHINGLE + 1))}
+
+    mine, theirs = cuts(text), cuts(known)
+    return len(mine - theirs) / len(mine)
 
 
 def _wraps(tag, total: int) -> bool:
-    """这个名字像外围部件的容器,其实是包着正文的那一层吗(只在第二遍提取里问)。
+    """这个名字像外围部件的容器,其实是包着正文的那一层吗。
 
     布局类的名字常常只是在说页面怎么摆(`content-sidebar-wrap`、`overflow-hidden`),正文会
     连同这一层一起被剔。判据是份额:页面上大半的文字都在它里面。靠属性声明身份的
@@ -319,7 +340,11 @@ def _wraps(tag, total: int) -> bool:
     return len(tag.get_text(' ', strip=True)) > total * _WRAP_SHARE
 
 
-def _strip(soup, lenient: bool = False) -> None:
+def _strip(soup, lenient: bool = False) -> bool:
+    """剔掉外围部件。返回:按名字该剔的容器里,有没有一个装着页面大半文字的(`_wraps`)。
+
+    第一遍照剔不误,只把这件事报上去并留下 `_LOST`;第二遍(`lenient`)给它放行并留下 `_SPARED`。
+    """
     for node in soup(_DROP_TAGS):
         if not _gone(node):
             node.decompose()
@@ -333,12 +358,21 @@ def _strip(soup, lenient: bool = False) -> None:
         for node in soup.find_all(hidden=True):
             if not _gone(node):
                 node.decompose()
-    total = len(soup.get_text(' ', strip=True)) if lenient else 0
+    total = len(soup.get_text(' ', strip=True))
+    wrapped = False
     # 语义标签不参与噪声剔除:`<article class="post-header">` 说的是「文章的开头」,按 class 名
     # 删掉会从正文顶上切掉一截。外围部件用的是 div/section 这几种,它们才是这条规则的射程。
     for node in soup.find_all(['div', 'section', 'ul', 'ol', 'figure', 'table']):
-        if not _gone(node) and _noisy(node) and not (lenient and _wraps(node, total)):
-            node.decompose()
+        if _gone(node) or not _noisy(node):
+            continue
+        if _wraps(node, total):
+            wrapped = True
+            if lenient:
+                node[_SPARED] = ''
+                continue
+            node.parent[_LOST] = ''
+        node.decompose()
+    return wrapped
 
 
 def _link_density(tag, length: int) -> float:
@@ -413,33 +447,51 @@ def extract_or_reason(html: str) -> tuple[str, str]:
     """
     if not html or (len(html) > MAX_HTML and markup_size(html) > MAX_HTML):
         return '', ''
-    text, why = _extract(html, lenient=False)
-    if text:
+    text, why, doubtful = _extract(html, lenient=False)
+    if text and not doubtful:
         return text, ''
-    # 第一遍什么都没读出来才有第二遍:只放宽按名字剔外围部件那一处(`_wraps`),其余门槛原样。
-    again, why_again = _extract(html, lenient=True)
-    return (again, '') if again else ('', why or why_again)
+    # 第二遍只放宽按名字剔外围部件那一处(`_wraps`),其余门槛原样。两种情形进来:
+    # ①第一遍什么都没读出来;②第一遍读出了字,却是在剔掉一个装着页面大半文字的容器之后 ——
+    # 「非空」证明不了那是正文,剩下的可能只是旁边的站点简介(`_extract` 的第三项)。
+    # ②里要两条都成立才换成第二遍的:选中的正文出自被放行的那一层,而且大半是第一遍没有的字。
+    # 少一条就是两遍说的同一块内容(流式渲染的页面上,第一遍读的是藏着的那份干净正文,第二遍
+    # 读到的是它渲染出来、夹着页面部件的那份),照旧用第一遍的。
+    again, why_again, spared = _extract(html, lenient=True)
+    if not text:
+        return (again, '') if again else ('', why or why_again)
+    return (again, '') if again and spared and _adds(again, text) > _NEW_SHARE else (text, '')
 
 
-def _extract(html: str, lenient: bool) -> tuple[str, str]:
+def _extract(html: str, lenient: bool) -> tuple[str, str, bool]:
+    """`(正文, 读不懂的原因, 包装层)`。第三项在第二遍是「选中的正文出自(或含着)被放行的
+    那一层」;在第一遍是「这个结果信不过」:剔掉过一个装着页面大半文字的容器,而且页面没有
+    把正文圈在它外面。圈 = 选中的那一块所在的 `<article>` / `<main>`:那一大块是从圈外剔走的,
+    就是页面自己说了它不属于文章(文章旁边再长的 widget 区也是外围);从圈里剔走的不算。"""
     soup = BeautifulSoup(html, 'html.parser')
-    _strip(soup, lenient)
+    wrapped = _strip(soup, lenient)
     root = soup.find('body') or soup
     candidates = root.find_all(_CANDIDATE_TAGS)
     if len(candidates) > MAX_CANDIDATES:
-        return '', ''
+        return '', '', wrapped
     # root 自己也要参赛:很多页面清掉外围部件之后 <body> 下面就直接是 <p> 了,
     # 压根没有一个包住正文的容器。
     scored = [(root, _score(root)), *((c, _score(c)) for c in candidates)]
     best, score = max(scored, key=lambda pair: pair[1])
     if score <= 0:
-        return '', ''
-    text = plain(str(_shrink(best, score)))
+        return '', '', wrapped
+    chosen = _shrink(best, score)
+    if lenient:
+        mark = {_SPARED: True}
+        wrapped = bool(chosen.has_attr(_SPARED) or chosen.find_parent(attrs=mark) or chosen.find(attrs=mark))
+    elif wrapped:
+        circle = chosen if chosen.name in _SEMANTIC else chosen.find_parent(list(_SEMANTIC))
+        wrapped = circle is None or circle.has_attr(_LOST) or circle.find(attrs={_LOST: True}) is not None
+    text = plain(str(chosen))
     if len(text) < MIN_CHARS:
-        return '', ''
+        return '', '', wrapped
     if why := boilerplate_reason(text):
-        return '', why
-    return text, ''
+        return '', why, wrapped
+    return text, '', wrapped
 
 
 def extract(html: str) -> str:
