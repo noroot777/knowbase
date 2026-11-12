@@ -127,19 +127,26 @@ class EveryPartOfOneArticleTests(Case):
                                   + block(name, part('OTHER', sentences)) + '</article>',
                                   kept=('ESSAY', 'BOXED'), left_out=('OTHER',))
 
-    def test_a_heap_of_links_in_the_article_is_still_dropped_by_name(self):
-        # 反过来钉一边:名字像外围、自己又是一堆链接的(分享条、标签串、翻页),在文章里面也照剔。
-        # 同一个名字底下装的是一句话时不剔 —— 名字只在内容也这么说的时候才算数。
+    def test_only_what_holds_nothing_but_links_is_dropped_by_name_inside_the_article(self):
+        # 反过来钉一边:名字像外围、里面除了链接什么字都没有的(分享条、标签串、翻页),在文章里面
+        # 也照剔。名字只在内容也这么说的时候才算数,而「内容这么说」= 一句不在链接上的话都没有,
+        # 不是「链接占了大半」。
         links = ''.join(f'<a href="/s/{n}">Pass along item {n} to a friend</a> ' for n in range(8))
+        essay = '<article>' + part('ESSAY', 30)
         for name in ('share-toolbar', 'post-pagination', 'entry-footer', 'widget'):
             with self.subTest(name):
-                self.assert_reads('<article>' + part('ESSAY', 30) + block(name, f'<span>More:</span> {links}')
-                                  + block(name, part('SAID', 2)) + '</article>',
+                # 整块只有链接:剔。同一个名字底下装的是一句话:留。
+                self.assert_reads(essay + block(name, links) + block(name, part('SAID', 2)) + '</article>',
                                   kept=('ESSAY', 'SAID'), left_out=('Pass along',))
-        # 链接再多,里面夹着的字够一篇正文了就不是「一堆链接」:小块套小块,合起来过了线。
+                # 话和链接各在各的容器里:话留着,只有链接的那一截剔。
+                self.assert_reads(essay + block(name, f'<p>NOTE: the build is frozen.</p><ul><li>{links}</li></ul>')
+                                  + '</article>', kept=('ESSAY', 'NOTE'), left_out=('Pass along',))
+                # 话和链接混在同一段里:分不开,整块留着。
+                self.assert_reads(essay + block(name, f'<p>NOTE: the build is frozen. {links}</p>') + '</article>',
+                                  kept=('ESSAY', 'NOTE', 'Pass along item 7'))
+        # 小块套小块,合起来够一篇正文的本来就不算小块,里面的链接跟着留。
         mixed = block('widget', f'{part("OUTER", 4)} {links * 3}' + block('overflow-hidden', part('INNER', 3)))
-        self.assert_reads('<article>' + part('ESSAY', 30) + mixed + '</article>',
-                          kept=('ESSAY', 'OUTER', 'INNER'))
+        self.assert_reads(essay + mixed + '</article>', kept=('ESSAY', 'OUTER', 'INNER'))
 
 
 class NamingChangesNothingTests(Case):
@@ -409,8 +416,8 @@ class SubjectIsWholeTests(Case):
 
     def test_a_link_heavy_article_keeps_every_part_that_is_not_a_link_list(self):
         # 主体自己链接太多、整个打不上分。只读打分最高的那一块的话,标题、导语、文末那句更正就
-        # 悄悄没了;链接串不管装在什么标签里、叫不叫布局名字,都不是这篇文章的话。那句更正自己
-        # 那一块里也带着几条链接:拿链接串要从里到外,不然整块跟着它里面的链接一起没了。
+        # 悄悄没了;只有链接的容器不管是什么标签、叫不叫布局名字,都不是这篇文章的话。那句更正
+        # 自己那一块里也带着几条链接:拿的只是那串链接,那句话所在的一块不许跟着没了。
         for lists in (f'<ul>{self.LINKS}</ul>', f'<div class="more">{self.LINKS}</div>',
                       f'<section><h2>Latest</h2><ol>{self.LINKS}</ol></section>',
                       block('related-sidebar-wrap', f'<ul>{self.LINKS}</ul>') + f'<ul>{self.LINKS}</ul>'):
@@ -430,14 +437,20 @@ class SubjectIsWholeTests(Case):
                           kept=('ESSAY', 'Reference entry 7'))
 
     def test_an_article_that_is_only_link_lists_is_not_a_body(self):
-        # 反过来钉一边:目录页(一个 `<article>` 里全是标题链接、每条一句导语)拿掉链接串之后
-        # 不剩一篇正文,照旧读不出来。
+        # 反过来钉一边:目录页(一个 `<article>` 里全是标题链接,每条带个日期和栏目名)照旧读不出来。
+        # 拿掉只有链接的容器得先有一块读得出的正文作证 —— 第二种写法里日期和标题各在各的格子里,
+        # 先拿掉标题那一格的话,剩下的日期和栏目名凑够了数,就成了一篇「正文」。
         rows = ''.join(f'<li><a href="/n/{n}">Another headline number {n} from the newsroom today</a>'
                        f' <span>Nov {n % 28 + 1}</span></li>' for n in range(60))
-        page = f'<article><h1>Newsroom</h1><ul>{rows}</ul></article>'
-        self.assertGreaterEqual(readable._prose(readable.BeautifulSoup(page, 'html.parser').article),
-                                readable.MIN_CHARS)                                   # 前提:它算主体
-        self.assertEqual('', read(page))
+        cells = ''.join(f'<div class="row"><div class="when">Nov {n % 28 + 1}, 2026 · Announcements</div>'
+                        f'<div class="what"><a href="/n/{n}">Another headline number {n} from the newsroom'
+                        f' today</a></div></div>' for n in range(60))
+        for name, listing in (('一行一条', f'<ul>{rows}</ul>'), ('日期和标题分格', cells)):
+            with self.subTest(name):
+                page = f'<article><h1>Newsroom</h1>{listing}</article>'
+                self.assertGreaterEqual(readable._prose(readable.BeautifulSoup(page, 'html.parser').article),
+                                        readable.MIN_CHARS)                           # 前提:它算主体
+                self.assertEqual(('', ''), (read(page), doubt(page)))
 
     def test_a_piece_of_a_link_heavy_article_is_read_only_when_nothing_else_is_left_out(self):
         # 链接不在容器里、拿不掉(一段里一百多条内联链接),主体整个还是链接堆,整个交出去就是把
@@ -455,14 +468,19 @@ class SubjectIsWholeTests(Case):
     def test_a_short_article_inside_the_main_does_not_shed_the_rest_of_the_main(self):
         # `<main>` 是主体(里面那个 `<article>` 自己名下的字不够一篇,不可信),而打分是那个
         # `<article>` 更高:选中的只是主体的一截,交主体整个 —— 圈外那句更正是这一页的话。
-        links = ' '.join(f'<a href="/s/{n}">Source {n} for the claim</a>' for n in range(9))
-        page = (f'<main><div>CORRECTION: an earlier version misnamed it.</div>'
-                f'<article><p>{prose("POST", 6)[:380]}</p><p>{links}</p></article></main>')
-        soup = readable.BeautifulSoup(page, 'html.parser')
-        self.assertLess(readable._own(soup.article), readable.MIN_CHARS)              # 前提
-        self.assertGreater(readable._score(soup.article), readable._score(soup.main))
-        self.assertGreater(readable._score(soup.main), 0)
-        self.assert_reads(page, kept=('CORRECTION', 'POST'))
+        # 主体自己读得出,它里面的出处链接不管是一段还是一个列表都照旧留着(拿掉只有链接的容器
+        # 是给链接太多、整个打不上分的主体准备的)。
+        sources = [f'<a href="/s/{n}">Source {n} for the claim</a>' for n in range(9)]
+        for name, links in (('一段', f'<p>{" ".join(sources)}</p>'),
+                            ('一个列表', '<ul>' + ''.join(f'<li>{link}</li>' for link in sources) + '</ul>')):
+            with self.subTest(name):
+                page = (f'<main><div>CORRECTION: an earlier version misnamed it.</div>'
+                        f'<article><p>{prose("POST", 6)[:380]}</p>{links}</article></main>')
+                soup = readable.BeautifulSoup(page, 'html.parser')
+                self.assertLess(readable._own(soup.article), readable.MIN_CHARS)      # 前提
+                self.assertGreater(readable._score(soup.article), readable._score(soup.main))
+                self.assertGreater(readable._score(soup.main), 0)
+                self.assert_reads(page, kept=('CORRECTION', 'POST', 'Source 8 for the claim'))
 
     def test_the_block_beside_the_article_is_never_read_in_its_place(self):
         # 一篇不长的文章,旁边一块没人圈的字(站点简介、讨论)比它长得多、分数也高得多。读到的
@@ -476,6 +494,8 @@ class SubjectIsWholeTests(Case):
                 text, unsure = read(page), doubt(page)
                 self.assertTrue('ESSAY' in text or not text, f'读到 {len(text)} 字,里面没有文章')
                 self.assertEqual(bool(unsure), not text)
+                if unsure:                         # 说的得是这一种:读到的是另一块,不是「少了一截」
+                    self.assertIn('不是同一块', unsure)
                 seen.add(bool(unsure))
         self.assertEqual({True, False}, seen)          # 两种结局都真的走到过,不然上面什么都没验
 

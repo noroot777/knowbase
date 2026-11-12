@@ -4,8 +4,10 @@
 
 留下的:标签嵌套、`class` / `id` / `role` / `aria-hidden` / `hidden` —— 提取器按名字
 剔外围部件、按份额挑正文,认的就是这些。流式渲染的那一套也留着(占位的 `<template>`、
-`<!--$?-->` 那几种边界注释、`$RC` / `$RS` 替换指令,见 `kb/feeds/readable_stream.py`):
-少了它们,藏着的那一段换掉谁就没处查了。换掉的:每一段文字换成**差不多等长**的
+`<!--$?-->` 那几种边界注释、提取器认得出的指令脚本**原样、原位**,见
+`kb/feeds/readable_stream.py`):少了它们,藏着的那一段换掉谁就没处查了。留哪几段脚本问的是
+提取器自己那一份判据 —— 页面上只是印着指令字样的(注释、代码示例、不执行的脚本)不留,
+更不许在这里把它们拼成一句真指令。换掉的:每一段文字换成**差不多等长**的
 占位词,原文一个字不进仓库。占位词分两套:落在正文里的用 `BODY`,其余用 `CHROME`
 (浏览器会换掉的替身也算其余),用例据此断言「提取出来的是正文那一块,而且基本取全了」。
 哪些算正文,取的是生成那一刻提取器在原页面上的结果 —— **所以生成之后要人看一眼原页面
@@ -20,11 +22,11 @@ from bs4 import BeautifulSoup, Comment, Doctype
 from kb.feeds import readable, readable_stream
 
 KEEP = ('class', 'id', 'role', 'aria-hidden', 'hidden')
-DROP = ('script style noscript iframe svg canvas video audio source track map area link meta '
+DROP = ('style noscript iframe svg canvas video audio source track map area link meta '
         'img picture input head').split()
 BODY = ('reader follows quiet line thought across page while each sentence keeps own weight '
         'slowly toward plain ending').split()
-BOUNDS = frozenset((*readable_stream._OPENS, readable_stream._CLOSE))
+BOUNDS = readable_stream._OPENS | readable_stream._CLOSES
 CHROME = ('menu login share footer archive latest popular contact privacy terms cookies '
           'subscribe search topics about').split()
 
@@ -43,8 +45,12 @@ def filler(length: int, start: int, words: list[str]) -> str:
 def skeleton(html: str) -> str:
     article = ' '.join(readable.extract(html).split())
     soup = BeautifulSoup(html, 'html.parser')
-    calls = readable_stream._CALL.findall(html)
-    spots = {two if kind == 'S' else one for kind, one, two in calls}
+    scripts = readable_stream.scripts(soup)
+    kept = {id(script) for script, _ in scripts}
+    spots = {two if kind == 'S' else one for _, calls in scripts for kind, one, two in calls}
+    for node in soup('script'):
+        if id(node) not in kept:
+            node.decompose()
     for node in soup.find_all(string=lambda s: isinstance(s, (Comment, Doctype))):
         if not (isinstance(node, Comment) and node in BOUNDS):
             node.extract()
@@ -61,7 +67,7 @@ def skeleton(html: str) -> str:
     for tag in soup.find_all(True):
         tag.attrs = {k: v for k, v in tag.attrs.items() if k in KEEP}
     for count, text in enumerate(list(soup.find_all(string=True))):
-        if isinstance(text, Comment):
+        if isinstance(text, Comment) or text.parent.name == 'script':
             continue
         stripped = ' '.join(text.split())
         if not stripped:
@@ -73,14 +79,10 @@ def skeleton(html: str) -> str:
     while emptied:                       # 没有文字、里面也没东西的装饰壳
         emptied = False
         for tag in soup.find_all(True):
-            if tag.name not in ('html', 'body', 'br', 'hr', 'template') and not tag.get_text(strip=True) \
+            if tag.name not in ('html', 'body', 'br', 'hr', 'template', 'script') and not tag.get_text(strip=True) \
                     and not tag.find(True):
                 tag.decompose()
                 emptied = True
-    if calls:
-        script = soup.new_tag('script')
-        script.string = ';'.join(f'$R{kind}("{one}","{two}")' for kind, one, two in calls)
-        (soup.find('body') or soup).append(script)
     return '<!doctype html>\n' + re.sub(r'\s+', ' ', str(soup)).replace('> <', '>\n<') + '\n'
 
 

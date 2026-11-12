@@ -244,7 +244,7 @@ _SHINGLE = 8
 #: 证据不足的那几句(`Reading.doubt`),口径同 `grab_page` 那几句:以「看不出哪一段是正文」收尾。
 _SAY_SCRAPS = '这一页的主要区域里只有零碎的小块，看不出哪一段是正文'
 _SAY_APART = '这一页圈出来的那一篇和读到的不是同一块，看不出哪一段是正文'
-_SAY_PART = '这一页圈出来的那一篇里链接太多，读到的只是其中一块，看不出哪一段是正文'
+_SAY_PART = '这一页圈出来的那一篇只读到了一部分，看不出哪一段是正文'
 
 
 def _adds(text: str, known: str) -> float:
@@ -338,9 +338,9 @@ def _unclaimed(node, name: str) -> int:
     return _prose(node) - sum(_prose(body) for body in found if not _within(body, nested))
 
 
-def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, object, bool]:
+def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, object, bool, list]:
     """剔掉外围部件。返回 `(没有主体的页面上第一遍剔掉过够当一篇正文的布局类容器吗, 文章主体,
-    主要区域里是不是只有零碎小块)`。
+    主要区域里是不是只有零碎小块, 主体里每一段不在链接上的字)`。
 
     顺序是定死的:
     ①标签、位置、属性说了不是正文的,和 `_disowned` 的那几类,无条件先剔。
@@ -352,7 +352,8 @@ def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, obje
       名下不算小块的字也得够一篇正文;不够的那种(实测:议题页的元信息栏)不当主体,另外记
       一笔(`scraps`):分不出那是切碎了的正文还是页面零件,读到了别的东西也不许当成确认过的正文。
     ④**有主体的页面,去留只看跟主体的关系,不分第几遍**:
-      - 在主体里面的不按名字剔,多短都不剔。只有它自己还是一堆链接的小块才剔(`_heap`)。
+      - 在主体里面的不按名字剔,多短都不剔。小块里除了链接什么字都没有的那一截才剔
+        (`_links_only`;整块都是就整块剔):链接多证明不了夹在里面的那句话是噪声。
       - 包着主体的不剔。
       - 跟主体不沾边的:小块不要;够当正文的,只有「没被圈起来的字不比主体少」才留 —— 分不出
         哪一块是正文(正文没圈、圈起来的只是张卡片),就两块都留,不在它们之间挑。
@@ -398,9 +399,10 @@ def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, obje
                     if not _within(node, nested) and node.find_parent('main') is subject)
         if _own(subject) - apart < MIN_CHARS:
             scraps, subject = True, None
-    around, inside, most = set(), set(), 0
+    around, inside, most, said = set(), set(), 0, []
     if subject is not None:
         around, inside, most = {id(parent) for parent in subject.parents}, {id(subject)}, _own(subject)
+        said = _said(subject)
     back = []
     for node in reversed(small):                                       # 外层先到
         if _gone(node) or id(node) in around:
@@ -422,44 +424,55 @@ def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, obje
             cut = True
             node.parent[_LOST] = ''
             node.decompose()
-    for node in reversed(back):                                        # 从里到外
-        if not _gone(node) and _heap(node):
-            node.decompose()
-    return cut, subject, scraps
+    spoken = {id(text) for text in said}
+    for node in back:                             # 名字说它是外围,内容也只有链接:它,或者它里面的那一截
+        for part in () if _gone(node) else (node, *node.find_all(_NAMED_TAGS)):
+            if not _gone(part) and _links_only(part, spoken):
+                part.decompose()
+    return cut, subject, scraps, said
 
 
 def _dense(node) -> bool:
     return _link_density(node, len(node.get_text(' ', strip=True))) > MAX_LINK_DENSITY
 
 
-def _heap(node) -> bool:
-    """这个容器自己是一堆链接吗(导航、分享条、标签串、相关阅读)。线跟 `_score` 是同一条。"""
-    return _prose(node) < MIN_CHARS and _dense(node)
+def _said(subject) -> list:
+    """主体里每一段不在链接上的字(文本节点;光是标点和分隔符的不算)。
 
-
-def _thin(subject) -> None:
-    """主体自己链接太多、整个打不上分时,把它里面的链接堆拿掉(从里到外,叫不叫布局名字都拿)。
-
-    这种主体多半是正文后面跟着几串「延伸阅读」「最新文章」。不拿掉的话只有两条路:整个不读;
-    或者只读打分最高的那一小块 —— 那一块之外的标题、导语、文末的一句提醒就悄悄没了。
-    只在主体整个过了那条线时才做:读得出的主体里,链接列表照旧是它的一部分。
+    **认出主体那一刻记下来,交出去的那一块得把它们都含着**(`_missing`)。主体里面按内容拿掉东西
+    的每一步,都只许拿这张单子之外的;哪一步拿多了,结果是「确认不了」,不是一份少了字的正文。
     """
-    for node in reversed(subject.find_all(_NAMED_TAGS)):
-        if not _gone(node) and _heap(node):
+    linked = {id(text) for a in subject.find_all('a') for text in a.find_all(string=True)}
+    return [text for text in subject.find_all(string=True)
+            if type(text) is NavigableString and id(text) not in linked and any(map(str.isalnum, text))]
+
+
+def _links_only(node, spoken: set[int]) -> bool:
+    """这个容器里除了链接什么字都没有吗(`spoken` = `_said` 那张单子的节点)。分享条、翻页、
+    一串标题链接是;链接再多,夹着一句不在链接上的话就不是。"""
+    return not any(id(text) in spoken for text in node.find_all(string=True))
+
+
+def _thin(subject, said: list) -> None:
+    """主体自己链接太多、整个打不上分,而它里面有一块读得出的正文时,把它里面只有链接的容器
+    拿掉(叫不叫布局名字都拿)。
+
+    这种主体多半是正文后面跟着几串「延伸阅读」「最新文章」。只交打分最高的那一块的话,那一块
+    之外的标题、导语、文末的一句提醒就悄悄没了;拿掉纯链接的容器之后主体读得出,就交主体整个。
+    **混着字的容器不拿**:「链接占了大半」推不出「剩下那小半是噪声」。
+    **先得有那一块读得出的正文**(调用方管):不然目录页拿掉一行行标题链接,剩下的日期和栏目名
+    凑够了数就成了「正文」。读得出的主体不走这里,链接列表照旧是它的一部分。
+    """
+    spoken = {id(text) for text in said}
+    for node in subject.find_all(_NAMED_TAGS):
+        if not _gone(node) and _links_only(node, spoken):
             node.decompose()
 
 
-def _left_out(subject, chosen) -> bool:
-    """主体里、`chosen` 那一块之外,还有不在链接上的字吗(光是标点和分隔符不算)。"""
-    for text in subject.find_all(string=True):
-        if type(text) is not NavigableString or not any(map(str.isalnum, text)):
-            continue
-        for parent in text.parents:
-            if parent is chosen or parent.name == 'a':
-                break
-            if parent is subject:
-                return True
-    return False
+def _missing(said: list, chosen) -> bool:
+    """主体里不在链接上的字,有没有哪一段不在 `chosen` 里(被拿掉了,或者落在它外面)。"""
+    here = {id(text) for text in chosen.find_all(string=True)}
+    return any(id(text) not in here for text in said)
 
 
 def _link_density(tag, length: int) -> float:
@@ -541,9 +554,9 @@ class Reading(NamedTuple):
 def read(html: str) -> Reading:
     """把一页读成正文。见 `Reading`。
 
-    **页面圈出了主体的,一遍读完**:主体整个在结果里(`_strip` 不按名字动它,`_extract` 选出来的
-    那一块得含着它),没有哪一步在「这一遍读到的」和「另一遍读到的」之间挑。这一遍读不出字时照样
-    有下一遍(剔掉带 `hidden` 的再读),那一遍守的是同一条规矩。
+    **页面圈出了主体的,一遍读完**:主体里不在链接上的每一段字都在结果里(`_strip` 不按名字动它,
+    `_extract` 交出去之前照 `_said` 那张单子验一遍),没有哪一步在「这一遍读到的」和「另一遍读到的」
+    之间挑。这一遍读不出字时照样有下一遍(剔掉带 `hidden` 的再读),那一遍守的是同一条规矩。
     **没有主体的页面才有第二遍**:第一遍按名字剔掉过够当一篇正文的布局类容器、读到的又不在一个
     没被动过的 `<article>` / `<main>` 里时,「非空」证明不了读到的就是正文;第一遍什么都没读出来
     时也再读一遍。第二遍只放宽一处(那些容器放行,其余门槛原样),它选中的出自被放行的容器、
@@ -593,12 +606,10 @@ class _Read(NamedTuple):
 
 def _extract(html: str, lenient: bool, hidden: bool = True) -> _Read:
     soup = BeautifulSoup(html, 'html.parser')
-    if _too_deep(soup):
-        return _Read()
     settle(soup, html)
-    wrapped, subject, scraps = _strip(soup, lenient, hidden)
-    if subject is not None and _dense(subject):
-        _thin(subject)
+    if _too_deep(soup):                           # 量的是换完之后的树:几段浅的可以接成一棵深的
+        return _Read()
+    wrapped, subject, scraps, said = _strip(soup, lenient, hidden)
     root = soup.find('body') or soup
     candidates = root.find_all(_CANDIDATE_TAGS)
     if len(candidates) > MAX_CANDIDATES:
@@ -612,18 +623,23 @@ def _extract(html: str, lenient: bool, hidden: bool = True) -> _Read:
     chosen, doubt = _shrink(best, score), ''
     if subject is not None:
         # **主体一定整个在结果里**,这是结果选择这一层唯一的规矩:选中的那一块含着它(或者就是它)
-        # 才算数。别的情形都得有说得出的覆盖依据,说不出就是「确认不了」,不许当成确认过的正文:
-        # - 选中的在它里面,它自己读得出(不是链接堆):选中的只是打分更高的一截,交主体整个。
-        # - 选中的在它里面,它拿掉链接堆之后还是链接太多:整个交出去是把目录当正文;只有它在
-        #   选中那一块之外一个不在链接上的字都没有时,交那一块才没有少东西。
+        # 才算数。别的情形:
+        # - 选中的在它里面:选中的只是它的一截。它自己读得出(不是链接堆)就交它整个;链接太多
+        #   就先拿掉它里面纯链接的容器(`_thin`)再看,读得出了交它整个,还是太多就只能交选中的
+        #   那一块(整个交出去是把目录当正文)—— 少没少字由下面那一道验。
         # - 选中的跟它不沾边(旁边一块没人圈的字分数更高):分不出哪一块是正文。
+        # **最后一道不分情形**:认出主体那一刻它里面不在链接上的每一段字(`_said`),都得在交出去
+        # 的这一块里。前面哪一步拿多了、哪一块落在了外面,到这里都是「确认不了」。
         if chosen is not subject and not _within(subject, {id(chosen)}):
             if not _within(chosen, {id(subject)}):
                 doubt, chosen = _SAY_APART, subject
-            elif not _dense(subject):
-                chosen = subject
-            elif _left_out(subject, chosen):
-                doubt = _SAY_PART
+            else:
+                if _dense(subject):
+                    _thin(subject, said)
+                if not _dense(subject):
+                    chosen = subject
+        if not doubt and _missing(said, chosen):
+            doubt = _SAY_PART
     elif scraps:
         doubt = _SAY_SCRAPS
     elif lenient:
