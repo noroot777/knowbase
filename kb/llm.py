@@ -71,59 +71,61 @@ class SettingsConflict(RuntimeError):
 
 
 class CallFailed(RuntimeError):
-    """一次模型调用没有拿到可用的回复。文案照旧是「GPT/Claude 调用失败: …」。"""
+    """一次模型调用没有拿到可用的回复。文案照旧是「GPT/Claude 调用失败: …」。
+
+    抛出来的正好是这个类型(不是下面那个子类)时,意思是**这一份输入自己不行**:服务指名
+    拒了它(`_blames_input`),或者回复撞上了长度上限。
+    """
 
 
 class Unavailable(CallFailed):
-    """毛病在服务那一侧,而且是服务自己说的:限流、5xx、连不上、回包里带着它的报错。
+    """这次失败说的不是这一份输入:限流、5xx、连不上、超时、没权限、模型不存在、读不懂的
+    回包 —— **一切没有指名输入的失败都在这一档**,新冒出来的失败形态也默认落在这里。
 
-    和这一次发过去的内容无关,换个时候原样再发多半就成 —— 调用方不许把这种失败算在
-    这条内容头上(见 `kb.feeds.translate` 的记账)。别的请求成不成改变不了这一次的归属。
+    换个时候原样再发多半就成,调用方不许把它算在这条内容头上(见 `kb.feeds.translate` 的
+    记账)。归属只看这一次请求自己的错误,别的请求成不成改变不了它。
     """
 
 
-class NoReply(Unavailable):
-    """没等到回复:超时、回包里什么都没有。多半也是服务的事,但服务没有明说 —— 一条长到
-    必然超时、或被上游滤成空的内容也是这个样子。算不算在内容头上,调用方要另找证据。
+#: 状态码里说「这一份请求本身不被接受」的那几个:读不懂、太大、内容不合格。
+_INPUT_STATUS = frozenset({400, 413, 422})
+#: 回包体里的错误类型 / 代码说同一件事的那几个。只在状态码帮不上忙时看:流到一半的
+#: 报错(HTTP 早就回了 200)、Responses 用 200 交回来的 `failed`、中转站没有 choices 的回包。
+_INPUT_CODES = frozenset({
+    "invalid_request_error", "request_too_large", "invalid_prompt",
+    "context_length_exceeded", "content_policy_violation", "content_filter",
+})
+
+
+def _named(error: Exception) -> set[str]:
+    """这次失败自报的类型和代码。两家 SDK 放的位置不一样:OpenAI 摊在异常自己身上,
+    Anthropic 留在 `body['error']` 里。"""
+    body = getattr(error, "body", None)
+    parts = [body, body.get("error") if isinstance(body, dict) else None]
+    names = {getattr(error, "code", None), getattr(error, "type", None)}
+    for part in parts:
+        if isinstance(part, dict):
+            names |= {part.get("code"), part.get("type")}
+    return {name for name in names if isinstance(name, str)}
+
+
+def _blames_input(error: Exception) -> bool:
+    """这次失败有没有指名「是这一份输入不行」。归类只有这一份。
+
+    **认的是指名输入的那几种,不是服务故障的那几种**:反过来列的话,每漏认一种服务故障
+    (流到一半的 `overloaded_error`、Responses 的 `server_error`、网关自己发明的状态码)
+    就有一批正常内容替它赔掉重试额度;这样列,漏认的代价只是那一条多排几轮队。
     """
-
-
-#: 状态码里说「稍后再试」的那几个;5xx 另算。
-_RETRY_LATER = frozenset({408, 409, 425, 429})
-#: 状态码里其实是「等太久了」的那几个(口径同连接层的超时)。
-_TIMED_OUT = frozenset({408, 504, 524})
-
-
-def _service_side(error: Exception) -> bool:
-    if isinstance(error, Unavailable):
-        return True
-    status = getattr(error, "status_code", None)
-    if isinstance(status, int):
-        return status in _RETRY_LATER or status >= 500
-    # 两家 SDK 的连接类异常同名(超时是它的子类),按名字认就不用把两家都 import 进来
-    if any(c.__name__ == "APIConnectionError" for c in type(error).__mro__):
-        return True
-    import httpx
-    return isinstance(error, (httpx.TransportError, TimeoutError, ConnectionError))
-
-
-def _silent(error: Exception) -> bool:
-    """服务那一侧的失败里,「没等到回复」的那一档(`NoReply`)。"""
     if isinstance(error, CallFailed):
-        return isinstance(error, NoReply)
+        return not isinstance(error, Unavailable)
     status = getattr(error, "status_code", None)
-    if isinstance(status, int):
-        return status in _TIMED_OUT
-    if any(c.__name__ == "APITimeoutError" for c in type(error).__mro__):
-        return True
-    import httpx
-    return isinstance(error, (httpx.TimeoutException, TimeoutError))
+    if isinstance(status, int) and not 200 <= status < 300:
+        return status in _INPUT_STATUS          # HTTP 自己表了态,就不再翻回包体
+    return bool(_named(error) & _INPUT_CODES)
 
 
 def _failure(label: str, error: Exception) -> CallFailed:
-    kind = CallFailed
-    if _service_side(error):
-        kind = NoReply if _silent(error) else Unavailable
+    kind = CallFailed if _blames_input(error) else Unavailable
     return kind(f"{label} 调用失败: {error}")
 
 
@@ -532,13 +534,13 @@ def chat(prompt: str, model, max_tokens: int = 8192, timeout: int = 180,
 
     model 可以是下拉传来的 id 字符串,也可以是 llm_stages.stage_model() 给的
     Model(供应商已定死)。失败统一抛 `CallFailed`(RuntimeError 的子类,上层转
-    502),含 provider 便于定位;毛病在服务那一侧时是它的子类 `Unavailable`(没等到回复的是 `NoReply`)。
+    502),含 provider 便于定位;没有指名这一份输入的失败是它的子类 `Unavailable`。
 
     `whole=True`:回复撞上长度上限被截断时按失败抛,不把半截当成品交回去。
     """
     m = resolve(model)
     if not has_key(m.provider):
-        raise RuntimeError(
+        raise Unavailable(                           # 配置的事,不是这一份输入的事
             f"{m.provider} 未配置 API key——在网页右上角「API Key」面板填入,"
             f"或设置环境变量 {_ENV_KEY[m.provider]}"
         )

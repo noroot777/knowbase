@@ -82,12 +82,23 @@
 
 ### 调用失败的类型
 
-- **`llm.chat` 的失败有类型**:`CallFailed`(`RuntimeError` 的子类,文案照旧「GPT/Claude 调用失败: …」,所以
-  `except RuntimeError` 的调用方不用动)和它的子类 `Unavailable`(毛病在服务那一侧:408/409/425/429、5xx、连不上、
-  超时、**回包里没有 choices**)。其中**没等到回复**的那一档(超时、408/504/524、空回包且不带报错)是再下一层的
-  `NoReply`:服务没有明说是它的事,太长或被滤空的内容也是这个样子,归属要调用方另找证据;其余是服务明说的,
-  不许算在内容头上。判据只有 `llm._service_side` / `llm._silent` 各一份;要按「等它恢复就好 / 这份请求自己不行」分流的
-  调用方认类型,不许去匹配文案。`whole=True` 时回复被长度上限截断按 `CallFailed` 抛,缺省不开。
+- **`llm.chat` / `llm.chat_stream` 的失败有类型,而且归类是反着列的**:`CallFailed`(`RuntimeError` 的子类,文案照旧
+  「GPT/Claude 调用失败: …」,所以 `except RuntimeError` 的调用方不用动)本身的意思是**这一份输入自己不行**;
+  **其余一切**都是它的子类 `Unavailable`。判据只有 `llm._blames_input` 一份,要按「这份请求自己不行 / 换个时候
+  再发就好」分流的调用方认类型,不许去匹配文案。
+  - **指名输入的只有这几种**:HTTP 400 / 413 / 422;状态码帮不上忙时(流到一半的报错 HTTP 早回了 200、Responses
+    用 200 交回来的 `failed`、中转站没有 choices 的回包)看回包自报的类型或代码,`invalid_request_error`、
+    `request_too_large`、`invalid_prompt`、`context_length_exceeded`、`content_policy_violation`、`content_filter`
+    算指名;`whole=True` 时回复被长度上限截断(缺省不开)。**状态码已经表了态就不再翻回包体**。
+  - **为什么不列「服务故障有哪些」**:那张表永远列不全,而每漏一种,就有一批正常内容替它赔掉重试额度(见
+    `translate.md`「失败计次与模型服务故障」)。漏过的真实形态:Anthropic 流到一半的 `overloaded_error`(SDK 抛的
+    异常状态码是 200)、OpenAI Chat 流到一半的报错(异常上没有状态码)、Responses 的 `server_error`(原先被压成
+    普通 `RuntimeError`)、网关的 504 / 524。反着列之后,**一种谁都没见过的失败默认不算内容的事**,漏认的代价只
+    是那一条多排几轮队。401 / 403 / 404(没权限、模型不存在)也在 `Unavailable` 这一档:它们不是「等服务恢复」,
+    但同样不是这份内容的毛病,不该由内容的额度来付。
+  - **200 回包里的失败要带着它自报的代码走到归类那一步**(`llm_openai.ResponseFailed`),不许在半路压成一句文案。
+
+回归 `tests/test_llm_failures.py`(两家真实 SDK + `httpx.MockTransport`,摆盘在 `tests/llm_wire.py`)。
 
 回归 `tests/test_llm_stages.py`。模型组面板的页面探针已按仓库主人决定删除(见 `test-tiers.md`「已删的浏览器
 回归」),面板那一侧现在没有自动回归。

@@ -19,33 +19,38 @@ def _create(client, model_id: str, prompt: str, max_tokens: int,
     )
 
 
+class ResponseFailed(RuntimeError):
+    """HTTP 回的是 200、失败写在回包里:Responses 的 `failed`、流里的 `error` 事件、中转站
+    那种没有 choices 的回包。回包自报的代码和类型原样带着 —— 这次失败算不算在输入头上,由
+    `llm._failure` 按它们判,这里不另判一遍。
+    """
+
+    def __init__(self, message: str, code=None, type=None):
+        super().__init__(message)
+        self.code, self.type = code, type
+
+
+def _failed(error, fallback: str) -> ResponseFailed:
+    get = error.get if isinstance(error, dict) else lambda name: getattr(error, name, None)
+    return ResponseFailed(str(get("message") or fallback), get("code"), get("type"))
+
+
 def _check_response(response) -> None:
     if getattr(response, "status", None) == "failed":
-        error = getattr(response, "error", None)
-        raise RuntimeError(getattr(error, "message", None) or "Responses 请求失败")
-
-
-def _reply_error(response) -> str:
-    error = getattr(response, "error", None)
-    if isinstance(error, dict):
-        return str(error.get("message") or "")
-    return str(getattr(error, "message", None) or "")
+        raise _failed(getattr(response, "error", None), "Responses 请求失败")
 
 
 def complete(client, model_id: str, prompt: str, max_tokens: int,
              conversion_enabled: bool, whole: bool = False) -> str:
     """`whole`:回复撞上长度上限时按失败抛(见 `llm.chat`)。"""
-    from kb.llm import CallFailed, NoReply, Unavailable
+    from kb.llm import CallFailed
 
     response = _create(client, model_id, prompt, max_tokens, conversion_enabled)
     if conversion_enabled:
         # 中转站出毛病时会回一个 200、里面却没有 choices(多半带一个 error 字段)。
-        # 带着报错的是它那一侧的事;什么都没带的说不准(内容被滤空也是这个样子)。
         choices = getattr(response, "choices", None)
         if not choices:
-            if told := _reply_error(response):
-                raise Unavailable(told)
-            raise NoReply("回包里没有内容")
+            raise _failed(getattr(response, "error", None), "回包里没有内容")
         cut = choices[0].finish_reason == "length"
         text = choices[0].message.content
     else:
@@ -67,7 +72,9 @@ def text_stream(client, model_id: str, prompt: str, max_tokens: int,
                 delta = choices[0].delta.content if choices else None
             else:
                 if event.type == "error":
-                    raise RuntimeError(getattr(event, "message", None) or "Responses 流式请求失败")
+                    # 事件自己的 type 恒为 "error",不是错误类型,不带过去
+                    raise ResponseFailed(getattr(event, "message", None) or "Responses 流式请求失败",
+                                         getattr(event, "code", None))
                 if event.type == "response.failed":
                     _check_response(event.response)
                 delta = event.delta if event.type == "response.output_text.delta" else None

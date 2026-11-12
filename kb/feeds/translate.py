@@ -31,7 +31,7 @@ from kb.feeds import markdown_blocks
 MAX_BODY = int(os.environ.get('KB_TRANSLATE_MAX_BODY', '12000'))
 CHUNK = 3000            # 单次请求的正文上限,按段落切,不切断句子
 WORKERS = 3             # 并发度:中转站限流下 3 条并行已经够快,再高容易 429
-# 连着这么多条都败在服务那一侧、中间一条没成,就当这一轮服务不可用:余下的不再发,
+# 连着这么多条的失败都不在内容头上、中间一条没成,就当这一轮服务不可用:余下的不再发,
 # 留到下一轮。取两倍并发,是让在途的那一批回来之后再看一批。
 OUTAGE_AFTER = 2 * WORKERS
 
@@ -89,25 +89,6 @@ def _call(prompt: str, model) -> str:
     if not out:
         raise RuntimeError('模型返回了空译文')
     return out
-
-
-_PROBE = '只回复两个字：在的'
-
-
-def _alive(model) -> bool:
-    """问一句最短的话,看模型服务此刻通不通。只在一轮收尾、手里还有败在服务那
-    一侧的条目而之后没有任何一条译成时问一次(见 `translate_pending`)。
-
-    服务答了就算通 —— 哪怕答的是一个拒绝:那说明毛病不在「连不上、没人接」。
-    """
-    from kb import llm
-    try:
-        llm.chat(_PROBE, model, max_tokens=64, timeout=30)
-    except llm.Unavailable:
-        return False
-    except Exception:                                # noqa: BLE001 - 答了,只是答的是拒绝
-        return True
-    return True
 
 
 def _split(body: str) -> list[str]:
@@ -305,9 +286,9 @@ def _fail(key: str, error: Exception, seen: tuple[str, str], *,
     """记一次失败。返回记上了没有 —— 判据同 `_save`:基于旧正文的请求失败了,不该记在
     换过来的新内容头上(会白耗它的重试额度)。
 
-    `outage`:这次失败不算在内容头上(判据见 `translate_pending` 的 `settle`)。那时最多
-    占掉一次额度(`max(translate_tries, 1)`):服务停多久、限流多少轮都不会把内容推出
-    队列;留一次而不是零次,因为「失败过」全仓按 `translate_tries>0` 认。
+    `outage`:这次失败不算在内容头上(`llm.Unavailable`,归类只在 `llm._blames_input`
+    一处)。那时最多占掉一次额度(`max(translate_tries, 1)`):服务停多久、限流多少轮都
+    不会把内容推出队列;留一次而不是零次,因为「失败过」全仓按 `translate_tries>0` 认。
     """
     tries = 'max(translate_tries,1)' if outage else 'translate_tries+1'
     with reg.db() as c:
@@ -376,7 +357,7 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
 
     from kb import llm
     down = threading.Event()
-    # 连着几条败在服务那一侧。在工作线程里、失败发生的那一刻就数:结果是按取数顺序交回
+    # 连着几条的失败不在内容头上。在工作线程里、失败发生的那一刻就数:结果是按取数顺序交回
     # 主循环的,排在前面的一条请求还没回来时,后面的失败主循环一条都看不见。
     streak, tally = [0], threading.Lock()
 
@@ -394,8 +375,11 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
         """调模型。失败就地记错。
 
         第四个值是「这一条的写回落下了吗」:失败由 `_fail` 现场回答;成功的实际写入方
-        是主循环里的 `_save`,这里给 True;服务那一侧的失败给 None,等主循环的 `settle`
-        定下来算在谁头上之后再记。
+        是主循环里的 `_save`,这里给 True。
+
+        **这一次失败算在谁头上,只看这一次请求自己的错误**:`llm.Unavailable`(没有指名
+        这份输入)永远不耗内容的额度,其余照常计次。同一轮里别的条目成没成、服务此刻通
+        不通,都不许拿来追认 —— 那说的是另一次请求。
         """
         if _state.get('stop_requested') or down.is_set():
             return item, None, None, True
@@ -419,7 +403,7 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
             return item, None, _SHELVED, True
         except llm.Unavailable as e:
             answered(e)
-            return item, None, e, None
+            return item, None, e, _fail(item['key'], e, input_version(item), outage=True)
         except Exception as e:                       # noqa: BLE001 - 逐条隔离
             return item, None, e, _fail(item['key'], e, input_version(item))
 
@@ -433,25 +417,9 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
         summary['failed_keys'].append(item['key'])
         summary['errors'].append(failure(item, error, kind, 'translate'))
 
-    # 败在服务那一侧、还没定下来算在谁头上的那几条。**每一次请求的归属由它自己的错误
-    # 说了算**:服务明说是它的事(`llm.Unavailable`:限流、5xx、连不上)就永远不算在内容
-    # 头上 —— 别的条目译成了只说明另一次请求在另一个时刻成了。只有没等到回复的那一档
-    # (`llm.NoReply`:超时、空回包)要看「服务此刻通不通」:之后这一轮有条目译成了,或
-    # 收尾时 `_alive` 有人答,毛病多半在这一条自己(太长、被滤空),照常计次;都没有就是
-    # 服务停了。
-    waiting: list = []
-
-    def settle(outage: bool) -> None:
-        for item, error in waiting:
-            spared = outage or not isinstance(error, llm.NoReply)
-            note(item, error, _fail(item['key'], error, input_version(item), outage=spared))
-        waiting.clear()
-
     with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix='translate') as pool:
         for item, title_zh, result, recorded in pool.map(one, rows):
-            if isinstance(result, Exception) and recorded is None:
-                waiting.append((item, result))
-            elif isinstance(result, Exception):
+            if isinstance(result, Exception):
                 note(item, result, recorded)
             elif result is _SHELVED:
                 # 中途被暂缓 / 不再收录:一次模型调用都没买,额度和错误不动。
@@ -461,20 +429,10 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
                 summary['left'] += 1
             elif _save(item['key'], title_zh, result, input_version(item)):
                 summary['done'] += 1
-                settle(outage=False)
             else:
                 summary['stale'] += 1                # 作废,不写成功标记也不重导出
-                settle(outage=False)                 # 回包是到了的,服务是通的
             if progress:
-                progress(summary['done'] + summary['failed'] + len(waiting), len(rows))
-    if any(isinstance(error, llm.NoReply) for _, error in waiting):
-        # 只有没等到回复的那一档要问;被叫停的那一轮不问:拿不准就不计次。
-        alive = not _state.get('stop_requested') and _alive(model)
-        if alive:
-            answered()
-        settle(outage=not alive)
-    else:
-        settle(outage=True)
+                progress(summary['done'] + summary['failed'], len(rows))
     return summary
 
 
