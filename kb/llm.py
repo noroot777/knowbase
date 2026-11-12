@@ -73,59 +73,79 @@ class SettingsConflict(RuntimeError):
 class CallFailed(RuntimeError):
     """一次模型调用没有拿到可用的回复。文案照旧是「GPT/Claude 调用失败: …」。
 
-    抛出来的正好是这个类型(不是下面那个子类)时,意思是**这一份输入自己不行**:服务指名
-    拒了它(`_blames_input`),或者回复撞上了长度上限。
+    抛出来的正好是这个类型(不是下面那个子类)时,意思是**这一次调用对这份内容下了结论**:
+    服务指名按内容拒了它(`_blames_content`),或者回复写到长度上限还没写完。
     """
 
 
 class Unavailable(CallFailed):
-    """这次失败说的不是这一份输入:限流、5xx、连不上、超时、没权限、模型不存在、读不懂的
-    回包 —— **一切没有指名输入的失败都在这一档**,新冒出来的失败形态也默认落在这里。
+    """这次失败说的不是这份内容:限流、5xx、连不上、超时、没权限、模型不存在、参数或协议不被
+    接受、请求太大、读不懂的回包 —— **一切没有指名内容的失败都在这一档**,新冒出来的失败
+    形态也默认落在这里。
 
-    换个时候原样再发多半就成,调用方不许把它算在这条内容头上(见 `kb.feeds.translate` 的
-    记账)。归属只看这一次请求自己的错误,别的请求成不成改变不了它。
+    调用方不许把它算在这条内容头上(见 `kb.feeds.translate` 的记账)。归属只看这一次请求
+    自己的错误,别的请求成不成改变不了它。
     """
 
 
-#: 状态码里说「这一份请求本身不被接受」的那几个:读不懂、太大、内容不合格。
-_INPUT_STATUS = frozenset({400, 413, 422})
-#: 回包体里的错误类型 / 代码说同一件事的那几个。只在状态码帮不上忙时看:流到一半的
-#: 报错(HTTP 早就回了 200)、Responses 用 200 交回来的 `failed`、中转站没有 choices 的回包。
-_INPUT_CODES = frozenset({
-    "invalid_request_error", "request_too_large", "invalid_prompt",
-    "context_length_exceeded", "content_policy_violation", "content_filter",
-})
+#: 服务按**内容**拒掉请求时用的代码(内容审核那一类)。认的只有这几个。
+#: 一次请求里装的不只是内容:模型名、协议参数、长度预算都是我们这一侧拼上去的。所以
+#: 「请求不被接受」的笼统说法(400 / 413 / 422、`invalid_request_error`、`unsupported_parameter`)
+#: 不在里面;「太长」的那几种(`context_length_exceeded`、`request_too_large`)也不在 ——
+#: 多长是调用方切的块加上这里定的输出预算,同一个模型下每一份内容都会撞上同一堵墙。
+_CONTENT_CODES = frozenset({"content_filter", "content_policy_violation", "invalid_prompt"})
+#: 报错指名了请求里的哪个字段时,只有这几个装的是内容(Chat 的 `messages`、Responses 的
+#: `input`、Azure 报的 `prompt`);指的是别的字段,代码写得再像也是参数的事。
+_CONTENT_PARAMS = ("messages", "input", "prompt")
+#: 状态码不是 2xx 时,只有这两个和「按内容拒了」对得上;别的(限流、鉴权、5xx)是 HTTP 自己
+#: 表了态,回包体里顺手带的代码不许把它翻过来。
+_REJECTED = frozenset({400, 422})
 
 
-def _named(error: Exception) -> set[str]:
-    """这次失败自报的类型和代码。两家 SDK 放的位置不一样:OpenAI 摊在异常自己身上,
-    Anthropic 留在 `body['error']` 里。"""
+def _said(error: Exception) -> tuple[set[str], list]:
+    """这次失败自报的 `(类型和代码, 指名的字段)`。两家 SDK 放的位置不一样:OpenAI 摊在异常
+    自己身上,Anthropic 留在 `body['error']` 里。
+
+    回包是别人写的,字段可能是任何形状:类型和代码只收字符串(别的当没说);字段原样交回去,
+    由 `_blames_content` 认 —— 认不出来的一律不算指名内容。
+    """
     body = getattr(error, "body", None)
-    parts = [body, body.get("error") if isinstance(body, dict) else None]
-    names = {getattr(error, "code", None), getattr(error, "type", None)}
+    own = {name: getattr(error, name, None) for name in ("code", "type", "param")}
+    parts = [own, body, body.get("error") if isinstance(body, dict) else None]
+    names, params = set(), []
     for part in parts:
-        if isinstance(part, dict):
-            names |= {part.get("code"), part.get("type")}
-    return {name for name in names if isinstance(name, str)}
+        if not isinstance(part, dict):
+            continue
+        names |= {value for value in (part.get("code"), part.get("type")) if isinstance(value, str)}
+        if part.get("param") is not None:
+            params.append(part["param"])
+    return names, params
 
 
-def _blames_input(error: Exception) -> bool:
-    """这次失败有没有指名「是这一份输入不行」。归类只有这一份。
+def _blames_content(error: Exception) -> bool:
+    """这次失败有没有指名「是这份内容不行」。归类只有这一份。
 
-    **认的是指名输入的那几种,不是服务故障的那几种**:反过来列的话,每漏认一种服务故障
-    (流到一半的 `overloaded_error`、Responses 的 `server_error`、网关自己发明的状态码)
-    就有一批正常内容替它赔掉重试额度;这样列,漏认的代价只是那一条多排几轮队。
+    **认的是指名内容的那几种,不是服务故障的那几种,也不是「请求被拒」的那几种**:反过来列,
+    每漏认一种(流到一半的 `overloaded_error`、模型不认的参数、网关自己发明的状态码)就有
+    一批正常内容替它赔掉重试额度;这样列,漏认的代价只是那一条多排几轮队。三条都要成立:
+    状态码对得上、代码在 `_CONTENT_CODES` 里、指名的字段(有的话)装的是内容。
     """
     if isinstance(error, CallFailed):
         return not isinstance(error, Unavailable)
     status = getattr(error, "status_code", None)
-    if isinstance(status, int) and not 200 <= status < 300:
-        return status in _INPUT_STATUS          # HTTP 自己表了态,就不再翻回包体
-    return bool(_named(error) & _INPUT_CODES)
+    if isinstance(status, int) and not 200 <= status < 300 and status not in _REJECTED:
+        return False
+    names, params = _said(error)
+    if not names & _CONTENT_CODES:
+        return False
+    return all(isinstance(param, str) and param.startswith(_CONTENT_PARAMS) for param in params)
 
 
 def _failure(label: str, error: Exception) -> CallFailed:
-    kind = CallFailed if _blames_input(error) else Unavailable
+    try:
+        kind = CallFailed if _blames_content(error) else Unavailable
+    except Exception:                    # noqa: BLE001 - 归类自己出错 = 读不懂,不算在内容头上
+        kind = Unavailable
     return kind(f"{label} 调用失败: {error}")
 
 

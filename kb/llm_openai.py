@@ -21,18 +21,19 @@ def _create(client, model_id: str, prompt: str, max_tokens: int,
 
 class ResponseFailed(RuntimeError):
     """HTTP 回的是 200、失败写在回包里:Responses 的 `failed`、流里的 `error` 事件、中转站
-    那种没有 choices 的回包。回包自报的代码和类型原样带着 —— 这次失败算不算在输入头上,由
-    `llm._failure` 按它们判,这里不另判一遍。
+    那种没有 choices 的回包。回包自报的代码、类型和它指名的请求字段原样带着(和 SDK 给
+    HTTP 报错摊出来的是同一组名字)—— 这次失败算不算在内容头上,由 `llm._failure` 按它们
+    判,这里不另判一遍,也不挑着带。
     """
 
-    def __init__(self, message: str, code=None, type=None):
+    def __init__(self, message: str, code=None, type=None, param=None):
         super().__init__(message)
-        self.code, self.type = code, type
+        self.code, self.type, self.param = code, type, param
 
 
 def _failed(error, fallback: str) -> ResponseFailed:
     get = error.get if isinstance(error, dict) else lambda name: getattr(error, name, None)
-    return ResponseFailed(str(get("message") or fallback), get("code"), get("type"))
+    return ResponseFailed(str(get("message") or fallback), get("code"), get("type"), get("param"))
 
 
 def _check_response(response) -> None:
@@ -74,7 +75,8 @@ def text_stream(client, model_id: str, prompt: str, max_tokens: int,
                 if event.type == "error":
                     # 事件自己的 type 恒为 "error",不是错误类型,不带过去
                     raise ResponseFailed(getattr(event, "message", None) or "Responses 流式请求失败",
-                                         getattr(event, "code", None))
+                                         getattr(event, "code", None),
+                                         param=getattr(event, "param", None))
                 if event.type == "response.failed":
                     _check_response(event.response)
                 delta = event.delta if event.type == "response.output_text.delta" else None

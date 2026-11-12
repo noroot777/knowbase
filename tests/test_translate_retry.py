@@ -95,7 +95,7 @@ class RetryOrderTests(RetryCase):
         self.mark_failed('Hopeless post', tries=translate.MAX_TRIES - 1)
         with patch.object(translate, 'translate_pending',
                           partial(translate.translate_pending, limit=1)), \
-                patch.object(llm, 'chat', Mock(side_effect=RuntimeError('503'))):
+                patch.object(llm, 'chat', Mock(return_value='   ')):    # 又交回一份空译文
             translate.translate_pending('rss')          # 第 MAX_TRIES 次:出队
         chat = Mock(return_value=OK)
         with patch.object(translate, 'translate_pending',
@@ -165,7 +165,7 @@ class NewVersusOldFailureTests(RetryCase):
         # 不能直接用摘要里的 failed 计数(那个计数在这里是 1)。
         self.put('Stubborn post', 'Body that never gets translated.')
         self.mark_failed('Stubborn post', tries=translate.MAX_TRIES - 1)
-        with patch.object(llm, 'chat', Mock(side_effect=RuntimeError('502'))):
+        with patch.object(llm, 'chat', Mock(return_value='   ')):       # 又交回一份空译文
             FeedCollector('rss').materialize()
         stage = self.stage()
         self.assertEqual('ok', stage['status'])

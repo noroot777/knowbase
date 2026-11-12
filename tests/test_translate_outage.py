@@ -1,20 +1,24 @@
-"""模型服务出毛病的那几轮,不许把内容的翻译额度赔光。
+"""不是内容自己的事的那几轮失败,不许把内容的翻译额度赔光。
 
 被测的那件事(`translate.translate_pending` 的记账):**一次失败算在谁头上,只看这一次请求
-自己的错误**。没有指名这份输入的失败(`llm.Unavailable`:限流、5xx、超时、连不上、流到
-一半的报错……)**最多占掉一次额度** —— 服务停几天、限流多少轮、超时多少回,内容都还排在
-队列里,恢复之后自己补上。**旁边的请求怎么样都不算证据**:同一轮里别的条目译成了、别的
-条目的回包作废了、别的条目败在自己的内容上、队列里只剩它一条,这一条的归属都不变。指名
-输入的失败(`llm.CallFailed`)和译文本身不合格的照旧每轮计次、试满按原文入库。
+自己的错误,而且只有「对这份内容下了结论」的才计次**(`translate.about_the_item`):模型
+服务指名按内容拒了它,或者回复交回来了却当不成译文。其余一切 —— 限流、5xx、超时、连不上、
+模型不认的参数、笼统的「请求不对」、本机出的岔子、谁都没见过的异常 —— **最多占掉一次
+额度**:停几天、错多少轮,内容都还排在队列里,毛病修好之后自己补上。**旁边的请求怎么样都
+不算证据**:同一轮里别的条目译成了、别的条目的回包作废了、别的条目败在自己的内容上、队列
+里只剩它一条,这一条的归属都不变。
 
-两道边界一起钉:`NeighboursTests` 钉记账那一道(拿 `llm.chat` 打桩),`OverTheWireTests`
-让真实 SDK 把网关的状态码和回包变成异常、一路走到库里那一行 —— 归类漏认一种服务故障时,
-红的是后者。
+三道边界一起钉:`DefaultSideTests` 钉「默认落在哪一边」(记账认的是哪几种,不是不认哪几
+种),`NeighboursTests` 钉邻居那一道(拿 `llm.chat` 打桩),`OverTheWireTests` 让真实 SDK
+把网关的状态码和回包变成异常、一路走到库里那一行 —— 归类把一种「请求被拒」错当成「内容
+被拒」时,红的是后者。
 
 脚手架借 `test_translate_retry.RetryCase`(临时 registry + 临时 vault + 一份隔离的阶段
 状态),它自己不带 test 方法。
 """
+import contextlib
 import json
+import sqlite3
 import threading
 from unittest.mock import Mock, patch
 
@@ -23,11 +27,13 @@ import httpx
 from kb import llm
 from kb.collectors.feeds import FeedCollector
 from kb.feeds import registry as reg, translate
+from kb.intake_diag import shelf
 from tests import llm_wire as wire
 from tests.test_translate_retry import OK, RetryCase
 
 DOWN = llm.Unavailable('Claude 调用失败: 503 no available account')
-REJECTED = llm.CallFailed('Claude 调用失败: 400 invalid request')
+REJECTED = llm.CallFailed('GPT 调用失败: 400 content_policy_violation')
+CUT = llm.CallFailed('回复在长度上限处被截断')
 ROUNDS = translate.MAX_TRIES + 2
 
 
@@ -96,17 +102,27 @@ class OutageAccountingTests(OutageCase):
             translate.translate_pending('rss')
         self.assertEqual(2, self.row('Already failed twice')['translate_tries'])
 
-    def test_a_failure_that_names_the_input_counts_every_round(self):
-        # 反过来钉一边:服务指名拒了这份输入、或者译文本身不合格,照旧一次一次计,
-        # 试满出队按原文入库 —— 不然一条永远译不动的内容每天把导出染红一次。
-        for title, outcome in (('Rejected', {'side_effect': REJECTED}),
-                               ('Empty', {'return_value': '   '})):
+    def test_a_verdict_on_the_item_counts_every_round(self):
+        # 反过来钉一边:服务指名按内容拒了它、或者回复交回来了却当不成译文,照旧一次一次
+        # 计,试满出队按原文入库 —— 不然一条永远译不动的内容每一轮都重新付一次费、每天把
+        # 导出染红一次。
+        fenced = 'Intro paragraph.\n\n```\nprint(1)\n```\n\nOutro paragraph.'
+
+        def untitled(prompt, *a, **k):               # 正文译了,标题怎么问都只回一个空标记
+            return '###TITLE###' if '只译下面这一行标题' in prompt else '中文正文。'
+
+        for title, body, outcome in (
+                ('Rejected', 'Body the provider refuses.', {'side_effect': REJECTED}),
+                ('Cut', 'Body the model never finishes.', {'side_effect': CUT}),
+                ('Empty', 'Body the model answers with nothing.', {'return_value': '   '}),
+                ('No title', 'Body the model never titles.', {'side_effect': untitled}),
+                ('Markers lost', fenced, {'return_value': OK})):
             with self.subTest(title):
-                self.put(title, f'Body of {title} the provider cannot do.')
+                self.put(title, body)
                 with patch.object(llm, 'chat', Mock(**outcome)):
-                    for _ in range(translate.MAX_TRIES):
+                    for n in range(translate.MAX_TRIES):
                         translate.translate_pending('rss')
-                self.assertEqual(translate.MAX_TRIES, self.row(title)['translate_tries'])
+                        self.assertEqual(n + 1, self.row(title)['translate_tries'])
                 self.assertFalse(self.queued(title))
 
     def test_a_cut_reply_is_asked_to_fail(self):
@@ -116,6 +132,82 @@ class OutageAccountingTests(OutageCase):
         with patch.object(llm, 'chat', chat):
             translate.translate_pending('rss')
         self.assertIs(True, chat.call_args.kwargs['whole'])
+
+
+class DefaultSideTests(OutageCase):
+    """记账认的是「对这份内容下了结论」的那两种;别的失败长什么样,都不许把内容推出队列。
+
+    钉的是**默认朝哪一边**,不是某几种失败:每一行都是记账没有专门认过的东西,连着
+    `ROUNDS` 轮(比 `MAX_TRIES` 多)撞上,内容都得还排着队、毛病一好就自己译上。
+    """
+
+    class Novel(Exception):
+        pass
+
+    # (说明, 岔子出在哪一步, 抛什么)。`chat` = 模型调用那一步;`permit` = 发请求前回库里
+    # 问「这一条还获准吗」那一步;`item` = 整条翻译(拼提示词、拆回包、还原代码块)。
+    STRAYS = [
+        ('没见过的异常', 'chat', Novel('something new')),
+        ('不带类型的运行时错误', 'chat', RuntimeError('boom')),
+        ('归类器自己漏出来的错', 'chat', TypeError("unhashable type: 'dict'")),
+        ('数据库忙', 'permit', sqlite3.OperationalError('database is locked')),
+        ('磁盘读不了', 'permit', OSError('input/output error')),
+        ('翻译本体的缺陷', 'item', KeyError('title')),
+        ('翻译本体的断言', 'item', AssertionError('unreachable')),
+    ]
+
+    def stray(self, where, error):
+        def raises(*a, **k):
+            raise error
+
+        if where == 'chat':
+            return patch.object(llm, 'chat', raises)
+        if where == 'item':
+            return patch.object(translate, 'translate_item', raises)
+        asked = []
+
+        def admitted(key):
+            asked.append(key)
+            if len(asked) % 2 == 0:                  # 派发前那一问放行,发请求前那一问出岔子
+                raise error
+            return True
+
+        return patch.object(shelf, 'admitted', admitted)
+
+    def test_whatever_is_not_a_verdict_on_the_item_never_runs_it_out(self):
+        for tag, (name, where, error) in enumerate(self.STRAYS):
+            with self.subTest(name):
+                title = f'Ordinary post {tag}'
+                self.put(title, f'Ordinary body {tag} in English.')
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(llm, 'chat', Mock(return_value=OK)))
+                    stack.enter_context(self.stray(where, error))
+                    for n in range(ROUNDS):
+                        summary = translate.translate_pending('rss')
+                        self.assertEqual(1, summary['failed'], f'第 {n + 1} 轮')   # 每一轮都如实报红
+                        self.assertEqual(1, self.row(title)['translate_tries'], f'第 {n + 1} 轮')
+                self.assertTrue(self.queued(title), '没有哪一次失败说的是这条内容,它却被推出了队列')
+                self.assertTrue(self.row(title)['translate_error'])
+                with patch.object(llm, 'chat', Mock(return_value=OK)):
+                    self.assertEqual(1, translate.translate_pending('rss')['done'])
+                self.assertEqual('中文正文。', self.row(title)['body_zh'])
+
+    def test_only_the_two_verdicts_are_about_the_item(self):
+        # 判据本身:认的是这两种,不是「除了某几种之外的全部」。
+        for error in (REJECTED, CUT, translate.Unusable('模型返回了空译文')):
+            self.assertTrue(translate.about_the_item(error), error)
+        for error in (DOWN, *(error for _, _, error in self.STRAYS), Exception('x')):
+            self.assertFalse(translate.about_the_item(error), error)
+
+    def test_a_local_fault_is_not_called_a_provider_outage(self):
+        # 断路器数的是模型服务那一侧的失败。本机出的岔子不算「模型服务这一轮不可用」:
+        # 那句话会让人去查中转站。
+        for n in range(4):
+            self.put(f'Post {n}', f'Body {n} in English.')
+        with patch.object(translate, 'OUTAGE_AFTER', 2), patch.object(translate, 'WORKERS', 1), \
+                self.stray('item', KeyError('title')):
+            summary = translate.translate_pending('rss')
+        self.assertEqual((4, 0, ''), (summary['failed'], summary['left'], summary['outage']))
 
 
 class NeighboursTests(OutageCase):
@@ -176,7 +268,7 @@ class NeighboursTests(OutageCase):
         self.assertEqual([0] * ROUNDS, [summary['done'] for summary in rounds])
         self.assertTrue(all(summary['stale'] for summary in rounds))
 
-    def test_next_to_a_failure_that_names_its_own_input(self):
+    def test_next_to_a_failure_that_names_its_own_content(self):
         def rejected(prompt):
             raise REJECTED
 
@@ -203,8 +295,30 @@ class NeighboursTests(OutageCase):
                          (self.queued('Hit the outage'), self.queued('Named by the provider')))
 
 
-def gateway(code):
-    return lambda request: httpx.Response(code, json={'error': {'message': 'gateway says so'}})
+def gateway(code, error=None):
+    return lambda request: httpx.Response(code, json={
+        'error': error or {'message': 'gateway says so'}})
+
+
+# 模型不认我们这一侧拼上去的参数:请求被拒了,可这说的不是哪一篇文章。
+UNSUPPORTED = {'message': "Unsupported parameter: 'max_completion_tokens' is not supported "
+                          'with this model.', 'type': 'invalid_request_error',
+               'param': 'max_completion_tokens', 'code': 'unsupported_parameter'}
+TOO_LONG = {'message': 'maximum context length is 16000 tokens, you requested 16500',
+            'type': 'invalid_request_error', 'param': 'messages',
+            'code': 'context_length_exceeded'}
+FLAGGED = {'message': 'Your request was rejected by the safety system.',
+           'type': 'invalid_request_error', 'param': None, 'code': 'content_policy_violation'}
+
+
+def without_choices(error=None):
+    return lambda request: httpx.Response(200, json={
+        **wire.chat_reply(), 'choices': [], 'error': error})
+
+
+def native_failed_with(error):
+    return lambda request: httpx.Response(200, json=wire.responses_reply(
+        status='failed', error=error))
 
 
 def timed_out(request):
@@ -227,8 +341,10 @@ def native_ok(request):
 class OverTheWireTests(OutageCase):
     """从网关的回包一路走到库里那一行:真实 SDK 抛什么,记账就按什么记。
 
-    每一行是一种服务故障的真实形态。同一条正常的短文每轮都撞上它,而同一轮里另一条照常
-    译成 —— 归类那一头只要漏认一种,这条短文就在 `MAX_TRIES` 轮之后离开队列。
+    每一行是一种「不是这篇文章的事」的真实形态:服务故障,和**请求被拒却没指名内容**的
+    那几种(模型不认的参数、长度预算、笼统的 400)。同一条正常的短文每轮都撞上它,而同一轮
+    里另一条照常译成 —— 归类那一头只要错认一种,这条短文就在 `MAX_TRIES` 轮之后离开队列,
+    毛病修好也不再回来。
     """
 
     FAULTS = [
@@ -239,10 +355,19 @@ class OverTheWireTests(OutageCase):
         ('HTTP 408', True, gateway(408)),
         ('HTTP 401', True, gateway(401)),
         ('请求超时', True, timed_out),
-        ('200 没有 choices', True, lambda request: httpx.Response(200, json={
-            **wire.chat_reply(), 'choices': []})),
+        ('200 没有 choices', True, without_choices()),
         ('Responses failed:server_error', False, native_failed),
         ('Responses 请求超时', False, timed_out),
+        ('HTTP 400:模型不认的参数', True, gateway(400, UNSUPPORTED)),
+        ('200 没有 choices:模型不认的参数', True, without_choices(UNSUPPORTED)),
+        ('Responses 的 HTTP 400:模型不认的参数', False, gateway(400, UNSUPPORTED)),
+        ('Responses failed:模型不认的参数', False, native_failed_with(UNSUPPORTED)),
+        ('HTTP 400:上下文超长', True, gateway(400, TOO_LONG)),
+        ('HTTP 400:什么都没说', True, gateway(400)),
+        ('HTTP 413', True, gateway(413)),
+        ('HTTP 422', True, gateway(422)),
+        ('HTTP 429 带着内容审核的代码', True, gateway(429, FLAGGED)),
+        ('200 没有 choices:代码是个对象', True, without_choices({'code': {'x': 1}})),
     ]
 
     def setUp(self):
@@ -269,22 +394,22 @@ class OverTheWireTests(OutageCase):
                 self.assertEqual('中文正文。', self.row(unlucky)['body_zh'])
                 self.assertEqual(0, translate.pending('rss'))
 
-    def test_a_request_the_gateway_rejects_by_name_still_runs_out(self):
-        # 反过来钉一边:网关指名「这一份请求不行」的(HTTP 400、Responses 的 invalid_prompt)
-        # 照旧试满出队,旁边有没有成功的都一样。
+    def test_content_the_gateway_rejects_by_name_still_runs_out(self):
+        # 反过来钉一边:服务指名按内容拒了的(内容审核那一类)照旧试满出队,走哪条途径
+        # 回来都一样。
         for tag, (name, conversion, fault) in enumerate((
-                ('HTTP 400', True, gateway(400)),
-                ('Responses failed:invalid_prompt', False, lambda request: httpx.Response(
-                    200, json=wire.responses_reply(status='failed', error={
-                        'code': 'invalid_prompt', 'message': 'bad prompt'}))))):
+                ('HTTP 400:内容策略', True, gateway(400, FLAGGED)),
+                ('200 没有 choices:内容策略', True, without_choices(FLAGGED)),
+                ('Responses failed:invalid_prompt', False, native_failed_with({
+                    'code': 'invalid_prompt', 'message': 'flagged prompt'})))):
             with self.subTest(name):
                 doomed = f'Doomed post {tag}'
                 self.put(doomed, 'Body the provider rejects by name.')
                 self.line.conversion = conversion
                 self.line.reply = fault
-                for _ in range(translate.MAX_TRIES):
+                for n in range(translate.MAX_TRIES):
                     translate.translate_pending('rss')
-                self.assertEqual(translate.MAX_TRIES, self.row(doomed)['translate_tries'])
+                    self.assertEqual(n + 1, self.row(doomed)['translate_tries'])
                 self.assertFalse(self.queued(doomed))
 
 

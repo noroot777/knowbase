@@ -170,8 +170,10 @@ class TranslateTests(FeedCase):
         self.assertEqual('zh', self.item()['lang'])
 
     def test_failure_keeps_the_original_and_stops_after_max_tries(self):
+        # 译不动 = 模型每次都把回复交回来、却是空的:这是对这条内容下的结论,才计次。
+        # 服务故障(502 之类)不计次、不出队,见 `tests/test_translate_outage.py`。
         self.put('Another English post', 'Some English body text for the reader.')
-        with patch.object(llm, 'chat', Mock(side_effect=RuntimeError('502 bad gateway'))):
+        with patch.object(llm, 'chat', Mock(return_value='   ')):
             for _ in range(translate.MAX_TRIES + 1):
                 translate.translate_pending('rss')
         self.assertEqual(0, translate.pending('rss'))         # 不再自动重试
@@ -346,7 +348,7 @@ class ExportStageTests(FeedCase):
         # 试满 MAX_TRIES 之后按原文入库是设计好的出口:内容进了知识库,阶段不该
         # 一直红着——否则这一条永远译不动的内容会把每一轮同步都标成失败。
         self.put('Stubborn English post', 'Body that never gets translated.')
-        with patch.object(llm, 'chat', Mock(side_effect=RuntimeError('502 bad gateway'))):
+        with patch.object(llm, 'chat', Mock(return_value='   ')):       # 每次都交回空译文
             for _ in range(translate.MAX_TRIES - 1):
                 FeedCollector('rss').materialize()
             self.assertEqual('error', self.stage()['status'])   # 还扣着,还没入库

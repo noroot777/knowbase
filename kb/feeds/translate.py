@@ -26,6 +26,7 @@ from kb.feeds.translate_scope import (            # noqa: F401 - 再导出
 from kb.pipeline_state import _state
 from kb.feeds.exclusion import failure
 from kb.feeds import markdown_blocks
+from kb.feeds.markdown_blocks import Unusable     # noqa: F401 - 再导出,记账认的就是它
 
 # 一条正文最多译多少字:超出部分不译,末尾注明并指向原文。
 MAX_BODY = int(os.environ.get('KB_TRANSLATE_MAX_BODY', '12000'))
@@ -87,7 +88,7 @@ def _call(prompt: str, model) -> str:
     from kb import llm
     out = llm.chat(prompt, model, max_tokens=8192, timeout=180, whole=True).strip()
     if not out:
-        raise RuntimeError('模型返回了空译文')
+        raise Unusable('模型返回了空译文')
     return out
 
 
@@ -143,7 +144,7 @@ def _title_only(title: str, model, allowed=None) -> str:
         line = line.replace('###TITLE###', '').replace('###BODY###', '').strip()
         if line:
             return line
-    raise RuntimeError('标题没有译出来')
+    raise Unusable('标题没有译出来')
 
 
 def translate_item(item, model, allowed=None) -> tuple[str, str]:
@@ -162,7 +163,7 @@ def translate_item(item, model, allowed=None) -> tuple[str, str]:
     parts = _split(body)
     if not parts:                                # 只有标题
         if truncated:
-            raise RuntimeError('首个代码块超过翻译长度上限，无法保真截断，请查看原文')
+            raise Unusable('首个代码块超过翻译长度上限，无法保真截断，请查看原文')
         return _title_only(original, model, allowed), ''
     _permit(allowed)
     title_zh, out = _parse_titled(_call(
@@ -173,7 +174,7 @@ def translate_item(item, model, allowed=None) -> tuple[str, str]:
         pieces.append(_call(_BODY_ONLY.format(body=extra), model))
     text = '\n\n'.join(p for p in pieces if p)
     if not text.strip():
-        raise RuntimeError('模型返回了空译文')
+        raise Unusable('模型返回了空译文')
     text = markdown_blocks.restore(text, protected)
     if truncated:
         text += _TRUNCATED.format(n=cutoff)
@@ -281,16 +282,30 @@ def _save(key: str, title_zh: str, body_zh: str, seen: tuple[str, str]) -> bool:
         return bool(cur.rowcount)
 
 
-def _fail(key: str, error: Exception, seen: tuple[str, str], *,
-          outage: bool = False) -> bool:
+def about_the_item(error: Exception) -> bool:
+    """这次失败是不是这一条内容自己的事。计不计重试额度只看这一份判据。
+
+    **认的是「对这份内容下了结论」的那两种,其余一律不是**:模型服务指名按内容拒了它
+    (`llm.CallFailed` 而不是它的子类 `Unavailable`,归类在 `llm._blames_content` 一处),
+    或者回复交回来了却当不成这一条的译文(`Unusable`)。请求被拒却没指名内容、服务不通、
+    本机出的任何岔子(数据库忙、没见过的异常)都不在里面 —— 反过来列,每漏认一种就有一批
+    正常内容替它赔掉额度、按原文定了型。
+    """
+    from kb import llm
+    if isinstance(error, llm.CallFailed):
+        return not isinstance(error, llm.Unavailable)
+    return isinstance(error, Unusable)
+
+
+def _fail(key: str, error: Exception, seen: tuple[str, str]) -> bool:
     """记一次失败。返回记上了没有 —— 判据同 `_save`:基于旧正文的请求失败了,不该记在
     换过来的新内容头上(会白耗它的重试额度)。
 
-    `outage`:这次失败不算在内容头上(`llm.Unavailable`,归类只在 `llm._blames_input`
-    一处)。那时最多占掉一次额度(`max(translate_tries, 1)`):服务停多久、限流多少轮都
-    不会把内容推出队列;留一次而不是零次,因为「失败过」全仓按 `translate_tries>0` 认。
+    不是内容自己的事(`about_the_item`)时最多占掉一次额度(`max(translate_tries, 1)`):
+    服务停多久、参数错多少轮都不会把内容推出队列;留一次而不是零次,因为「失败过」全仓按
+    `translate_tries>0` 认。
     """
-    tries = 'max(translate_tries,1)' if outage else 'translate_tries+1'
+    tries = 'translate_tries+1' if about_the_item(error) else 'max(translate_tries,1)'
     with reg.db() as c:
         cur = c.execute(f'UPDATE feed_items SET translate_error=?,translate_tries={tries}'
                         ' WHERE key=? AND title=? AND body=?',
@@ -377,9 +392,9 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
         第四个值是「这一条的写回落下了吗」:失败由 `_fail` 现场回答;成功的实际写入方
         是主循环里的 `_save`,这里给 True。
 
-        **这一次失败算在谁头上,只看这一次请求自己的错误**:`llm.Unavailable`(没有指名
-        这份输入)永远不耗内容的额度,其余照常计次。同一轮里别的条目成没成、服务此刻通
-        不通,都不许拿来追认 —— 那说的是另一次请求。
+        **这一次失败算在谁头上,只看这一次请求自己的错误**(`about_the_item`,在 `_fail`
+        里判)。同一轮里别的条目成没成、服务此刻通不通,都不许拿来追认 —— 那说的是另一次
+        请求。模型服务这一侧的失败另外数进断路器(`answered`)。
         """
         if _state.get('stop_requested') or down.is_set():
             return item, None, None, True
@@ -401,10 +416,9 @@ def translate_pending(kind: str, limit: int | None = None, progress=None,
             # 译到一半被搁置:一个字都不写,额度和错误不动;已到手的几块就地丢掉
             # (存一半比不存更坏)。
             return item, None, _SHELVED, True
-        except llm.Unavailable as e:
-            answered(e)
-            return item, None, e, _fail(item['key'], e, input_version(item), outage=True)
         except Exception as e:                       # noqa: BLE001 - 逐条隔离
+            if isinstance(e, llm.Unavailable):
+                answered(e)
             return item, None, e, _fail(item['key'], e, input_version(item))
 
     def note(item, error, recorded: bool) -> None:

@@ -17,7 +17,9 @@
   任何一张页面的提取结果一个字都不变。提取器只要有一处拿「整页原有多少字」当分母,这里就红。
 - `StatedBodyTests`:`_NOISE` 里每一个布局类的词拿来给 `<article>` 的祖先起名,文章都读得出,
   旁边那段没有标记的文字比它长还是短都一样。词表是从 `_NOISE` 现算的,往里加词自动进来。
-- `OneChainTests`:第二遍只放行一条链 —— 正文旁边并排的「热门文章」、包装层里的侧栏不跟进来。
+
+第二遍放行谁、不放行谁(同一篇文章排成几块、文章旁边的热门文章和侧栏)在
+`tests/test_readable_scope.py`。
 """
 import sys
 import unittest
@@ -222,17 +224,19 @@ class NonEmptyIsNotProofTests(unittest.TestCase):
         self.assertNotIn('Log in', text)
 
     def test_a_hidden_body_is_not_traded_for_an_unrelated_block(self):
-        # 第二遍不读藏着的内容,它选中的那块(一段告示)跟被放行的那一层(一大片导航链接)没有
-        # 关系:换过去就是拿告示顶掉流式渲染的正文。
+        # 第一遍读的是藏着的那份正文。不读藏着的内容的话,选中的会是旁边那段告示 —— 所以第一遍
+        # 读出了字之后,第二遍不许再剔藏着的:它只许比第一遍多,不许换成别的。
         links = ''.join(f'<a href="/topic/{n}">Topic number {n} in the long site directory</a> '
                         for n in range(240))
         notice = paragraphs(INTRO[:460])
         html = (f'<html><body><div hidden="" id="S:1">{paragraphs(PROSE) * 3}</div>'
                 f'<div class="sidebar-layout">{links}</div><div>{notice}</div></body></html>')
-        # 前提:第一遍选中的只有藏着的那块,第二遍读得出那段告示(否则这条什么都没验)。
+        # 前提:第一遍选中的只有藏着的那块;剔掉藏着的再读,读到的是那段告示(否则这条什么都没验)。
         self.assertNotIn('Note 3', readable._extract(html, lenient=False)[0])
-        self.assertIn('Note 3', readable._extract(html, lenient=True)[0])
-        self.assertIn('Sentence number 7', readable.extract(html))
+        self.assertIn('Note 3', readable._extract(html, lenient=True, hidden=False)[0])
+        text = readable.extract(html)
+        self.assertIn('Sentence number 7', text)
+        self.assertNotIn('Note 3', text)
 
     def test_comments_holding_most_of_the_page_still_do_not_reopen_it(self):
         html = (f'<html><body><section>{paragraphs(PROSE)}</section>'
@@ -329,7 +333,7 @@ class StatedBodyTests(unittest.TestCase):
 
     def test_an_article_under_any_layout_named_ancestor_is_read(self):
         layout = [word for word in noise_words() if not readable._disowned(named(word))]
-        self.assertGreater(len(layout), 20)
+        self.assertGreater(len(layout), 15)
         for word in layout:
             for mark in (f'class="{word}"', f'class="page-{word}-wrap"', f'id="{word}"'):
                 for blurb in (INTRO, LONG_INTRO):        # 旁边那段没有标记的文字:比文章短、比文章长
@@ -373,48 +377,6 @@ class StatedBodyTests(unittest.TestCase):
         text = readable.extract(html)
         self.assertIn('Sentence number 7', text)
         self.assertNotIn('Remark teaser', text)
-
-
-class OneChainTests(unittest.TestCase):
-    """第二遍只放行一条从外到里的链:正文只有一块。"""
-
-    def test_the_popular_posts_beside_the_post_stay_out(self):
-        # Blogger 的实际形态:正文和「热门文章」是并排的两个 `widget`,字数几乎一样,
-        # 热门文章的每一条还各自包着 `<article>`。
-        popular = ''.join(f'<article><p>{ASIDE[at:at + 700]}</p></article>' for at in (0, 700, 1400))
-        html = (f'<html><body><main><div class="widget Blog"><article>{paragraphs(PROSE)}</article></div>'
-                f'<div class="widget PopularPosts">{popular}</div></main></body></html>')
-        text = readable.extract(html)
-        self.assertIn('Sentence number 7', text)
-        self.assertNotIn('Remark', text)
-
-    def test_a_sidebar_inside_the_wrapper_stays_out_however_wordy(self):
-        html = wrap('class="content-sidebar-wrap"',
-                    f'<div class="content">{paragraphs(PROSE)}</div>'
-                    f'<div class="sidebar"><p>{ASIDE[:900]}</p></div>')
-        text = readable.extract(html)
-        self.assertIn('Sentence number 7', text)
-        self.assertNotIn('Remark', text)
-
-    def test_the_chain_runs_through_nested_wrappers(self):
-        html = wrap('class="site-footer-wrap"',
-                    f'<div class="page has-sidebar"><div class="overflow-hidden">{paragraphs(PROSE)}</div>'
-                    f'<div class="related-posts"><p>{ASIDE[:700]}</p></div></div>')
-        text = readable.extract(html)
-        self.assertIn('Sentence number 7', text)
-        self.assertNotIn('Remark', text)
-
-    def test_a_wrapper_full_of_links_around_the_body_is_still_the_one(self):
-        # 包着正文的那一层自己链接太多、得 0 分,而旁边一个小部件有分:排名看的是里面最好的
-        # 那个正文候选,不是这一层自己。
-        links = ''.join(f'<a href="/t/{n}">Topic number {n} in the long site directory</a> '
-                        for n in range(120))
-        html = (f'<html><body><div class="widget-area"><p>{INTRO[:500]}</p></div>'
-                f'<article><div class="widget-area-group"><div>{paragraphs(PROSE)}</div>'
-                f'<p>{links}</p></div></article></body></html>')
-        text = readable.extract(html)
-        self.assertIn('Sentence number 7', text)
-        self.assertNotIn('Note 3', text)
 
 
 if __name__ == '__main__':

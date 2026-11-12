@@ -83,20 +83,34 @@
 ### 调用失败的类型
 
 - **`llm.chat` / `llm.chat_stream` 的失败有类型,而且归类是反着列的**:`CallFailed`(`RuntimeError` 的子类,文案照旧
-  「GPT/Claude 调用失败: …」,所以 `except RuntimeError` 的调用方不用动)本身的意思是**这一份输入自己不行**;
-  **其余一切**都是它的子类 `Unavailable`。判据只有 `llm._blames_input` 一份,要按「这份请求自己不行 / 换个时候
-  再发就好」分流的调用方认类型,不许去匹配文案。
-  - **指名输入的只有这几种**:HTTP 400 / 413 / 422;状态码帮不上忙时(流到一半的报错 HTTP 早回了 200、Responses
-    用 200 交回来的 `failed`、中转站没有 choices 的回包)看回包自报的类型或代码,`invalid_request_error`、
-    `request_too_large`、`invalid_prompt`、`context_length_exceeded`、`content_policy_violation`、`content_filter`
-    算指名;`whole=True` 时回复被长度上限截断(缺省不开)。**状态码已经表了态就不再翻回包体**。
+  「GPT/Claude 调用失败: …」,所以 `except RuntimeError` 的调用方不用动)本身的意思是**这一次调用对这份内容下了
+  结论**;**其余一切**都是它的子类 `Unavailable`。判据只有 `llm._blames_content` 一份,要按「是这份内容的事 /
+  不是」分流的调用方认类型(要**恰好是** `CallFailed`、不是它的子类),不许去匹配文案。
+  - **算在内容头上的只有两种。** ①服务**指名内容**把它拒了,三样都要对得上:回包自报的代码或类型在
+    `_CONTENT_CODES` 里(`content_filter` / `content_policy_violation` / `invalid_prompt`);状态码不反对(400 /
+    422,或者根本没有可用的状态码 —— 流到一半的报错 HTTP 早回了 200、Responses 用 200 交回来的 `failed`、中转站
+    没有 choices 的回包);它要是点了出错的字段(`param`),点的是装内容的那几个(`messages` / `input` / `prompt`
+    开头)。②`whole=True` 时回复被长度上限截断(缺省不开)。**状态码已经表了态就不再翻回包体**(429 的回包体里
+    写着内容审核的代码也是限流)。
+  - **「请求被拒了」不等于「内容被拒了」。** 400 / 422 和笼统的 `invalid_request_error` 说的是这一份**请求**不合
+    规矩,而请求里除了内容还有模型名、参数和协议形状 —— 那些出自配置和我们自己拼的请求,换哪一条内容都照样被拒
+    (实测:模型不认 `max_completion_tokens`,回 400 `unsupported_parameter`、`param` 点的就是它)。把它算成内容的
+    事,一处配置错误就让队列里每一条正常内容各赔一次额度。所以光有状态码不算、光有笼统的类型不算、点名的字段不是
+    内容的不算。
+  - **长度类的也不算**(`context_length_exceeded`、`request_too_large`、413):一次请求多长由调用方的切块和输出预算
+    定,不是这份内容自己的性质。
+  - **读不懂的一律不算**:代码或字段不是字符串(有的中转站回的是对象)、归类这一步自己抛了异常(`_failure` 兜着)
+    —— 都是 `Unavailable`,不许让归类的异常顶替原来那个错误冒出去。
+  - **知情的代价**:服务真是因为内容拒的、却只回一个不带代码的 400 时,这一条会一直排着(每轮占一次请求、报一次
+    红),出口是人手里的暂缓 / 不再收录。反方向的代价是永久丢译文,所以偏这一头。
   - **为什么不列「服务故障有哪些」**:那张表永远列不全,而每漏一种,就有一批正常内容替它赔掉重试额度(见
     `translate.md`「失败计次与模型服务故障」)。漏过的真实形态:Anthropic 流到一半的 `overloaded_error`(SDK 抛的
     异常状态码是 200)、OpenAI Chat 流到一半的报错(异常上没有状态码)、Responses 的 `server_error`(原先被压成
-    普通 `RuntimeError`)、网关的 504 / 524。反着列之后,**一种谁都没见过的失败默认不算内容的事**,漏认的代价只
+    普通 `RuntimeError`)、网关的 504 / 524、参数不被支持的 400。反着列之后,**一种谁都没见过的失败默认不算内容的事**,漏认的代价只
     是那一条多排几轮队。401 / 403 / 404(没权限、模型不存在)也在 `Unavailable` 这一档:它们不是「等服务恢复」,
     但同样不是这份内容的毛病,不该由内容的额度来付。
-  - **200 回包里的失败要带着它自报的代码走到归类那一步**(`llm_openai.ResponseFailed`),不许在半路压成一句文案。
+  - **200 回包里的失败要带着它自报的代码、类型和字段走到归类那一步**(`llm_openai.ResponseFailed` 的 `code` /
+    `type` / `param`),不许在半路压成一句文案 —— 少带一样,归类那边就只能往「不算」那头猜。
 
 回归 `tests/test_llm_failures.py`(两家真实 SDK + `httpx.MockTransport`,摆盘在 `tests/llm_wire.py`)。
 
