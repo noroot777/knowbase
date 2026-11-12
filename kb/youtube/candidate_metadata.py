@@ -18,11 +18,22 @@ PENDING = storage.METADATA_PENDING
 STALE = storage.METADATA_STALE
 
 
+def _recent(moment, now):
+    return (isinstance(moment, (int, float)) and not isinstance(moment, bool) and math.isfinite(moment)
+            and 0 <= (time.time() if now is None else now) - moment <= TTL_SECONDS)
+
+
 def fresh(row, now=None):
-    checked = row['entry'].get('metadata_checked_at')
-    return (not row.get('metadata_pending') and not row['entry'].get('approximate') and isinstance(checked, (int, float))
-            and not isinstance(checked, bool) and math.isfinite(checked)
-            and 0 <= (time.time() if now is None else now) - checked <= TTL_SECONDS)
+    """这一条的播放量够新,排名前不用再为它单独探一次。两个来源都算:精确快照
+    (`metadata_checked_at`),和列频道时那一行顺带报的约数(`views_seen_at`,估算条目也有)。
+
+    后一种只说明播放量是新的:日期和简介照旧是估算值,排进准入名次时由 `process` 核实。
+    """
+    entry = row['entry']
+    if row.get('metadata_pending'):
+        return False
+    return (_recent(entry.get('views_seen_at'), now)
+            or not entry.get('approximate') and _recent(entry.get('metadata_checked_at'), now))
 
 
 def defer(row, reason, retry_at=None):
@@ -30,9 +41,8 @@ def defer(row, reason, retry_at=None):
 
 
 def calibrated(row, metadata):
-    count = metadata.get('view_count')
-    if (isinstance(count, bool) or not isinstance(count, (int, float))
-            or not math.isfinite(count) or not 0 <= count <= 2 ** 63 - 1):
+    count = admission.counted(metadata.get('view_count'))
+    if count is None:
         return None
     original = row['entry']
     entry = admission.calibrate({**row, 'entry': {**original, 'views': 0}}, metadata)
@@ -40,7 +50,7 @@ def calibrated(row, metadata):
         return None
     if not original.get('approximate'):
         entry['published'] = original['published']
-    entry.update(views=int(count))
+    entry.update(views=count)
     if isinstance(metadata.get('title'), str) and metadata['title'].strip():
         entry['title'] = metadata['title'].strip()
     return entry

@@ -4,17 +4,25 @@ import time
 from datetime import datetime, timezone
 
 from kb import config
-from kb.youtube import discovery_pages, login, media, throttle
+from kb.youtube import admission, discovery_pages, login, media, throttle
 from kb.youtube.diagnosis import ToolFailure, dropped
 from kb.youtube.settings import of
 from kb.youtube.ranking import stamp
 
 
 def lightweight(output, source):
+    """flat 列表的每一行 → 一条估算候选(粗日期、没有简介)。
+
+    列表那一行自带播放量时(频道页上那句「8.5K views」换算的约数)一起收下:排名靠它,不用再
+    为每条候选单独探一次。已经在库里的条目不重复交回,但这一轮看到的播放量照旧记进
+    `source['discovery_views']`,由 `storage.discover` 写回 —— 候选在窗口里每天重排一次,
+    慢热的视频靠这个数涨上来。这一行没给播放量(会员专享等)就是「不知道」,不写 0 冒充。
+    """
     from kb.youtube.discovery import local_identity
     entries = []
     floor = stamp(source.get('discovery_after'))
     known = set(source.get('known_video_ids', ())) | set(source.get('checked_old_ids', ()))
+    observed = source.setdefault('discovery_views', {})
     now = datetime.now(timezone.utc)
     for line in output.read_text(encoding='utf-8', errors='replace').splitlines():
         if not line.startswith('{'):
@@ -26,7 +34,12 @@ def lightweight(output, source):
         if not isinstance(payload, dict) or payload.get('_type') not in ('url', 'url_transparent'):
             continue
         video_id = str(payload.get('id') or '')
-        if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id) or video_id in known:
+        if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+            continue
+        views = admission.counted(payload.get('view_count'))
+        if views is not None:
+            observed[video_id] = views
+        if video_id in known:
             continue
         hint = discovery_pages.timestamp(payload)
         if hint is not None and floor is not None and hint + discovery_pages.DATE_MARGIN < floor:
@@ -34,9 +47,12 @@ def lightweight(output, source):
         entries.append({'video_id': video_id, 'channel_id': str(payload.get('channel_id') or ''),
                         'url': 'https://www.youtube.com/watch?v=' + video_id,
                         'title': str(payload.get('title') or video_id),
-                        'published': (hint or now).isoformat(), 'description': '', 'views': 0,
+                        'published': (hint or now).isoformat(), 'description': '', 'views': views or 0,
                         'duration': payload.get('duration'), 'approximate': True,
                         'listing_position': len(entries)})
+        if views is not None:
+            # 「这个播放量是什么时候看到的」:有它才算知道播放量(见 `candidate_metadata.fresh`)。
+            entries[-1]['views_seen_at'] = now.timestamp()
         entries[-1]['channel_id'] = entries[-1]['channel_id'] or local_identity(source)
         known.add(video_id)
     return entries
@@ -118,6 +134,7 @@ def fetch(source, settings, deadline, notes=None):
     source['discovery_pages'] = []
     source['discovery_stop'] = 'partial'
     source['discovery_unavailable'] = []
+    source['discovery_views'] = {}
 
     def collect(output, url):
         text = output.read_text(encoding='utf-8', errors='replace')

@@ -86,7 +86,20 @@
 
 - **普通一轮只走增量轻量列表**:带登录态的 `--flat-playlist` + `youtubetab:approximate_date` +
   `--lazy-playlist`,只按需读频道 `/videos` 的最新列表,不逐条展开历史、不列完全部历史 ID;失败不启动
-  详细展开退路。条目打 `approximate` 标记,只有 id、标题、时长和粗日期。
+  详细展开退路。条目打 `approximate` 标记,只有 id、标题、时长、粗日期和播放量约数。
+  - **列表那一行自带的播放量要收下,排名靠的就是它**(`windowed_discovery.lightweight`;频道页上那句
+    「8.5K views」换算的约数,`entry.views` + `entry.views_seen_at`)。丢掉它、改成逐条探测去补,一条约
+    12 秒,而候选池有一百多条:绝大多数候选会一直按 0 播放量排名,排不进准入名次就永远轮不到核实,整
+    个频道一条都出不来,面板上一切正常。**这一行没给播放量就是「不知道」**(会员专享、个别渲染形态、
+    旧版 yt-dlp 整份不给):不写 `views_seen_at`,不许拿 0 冒充,照旧交给元数据阶段去探。「是不是一个播
+    放量」的判据只有 `admission.counted` 一份。
+  - **已知条目不重复交回,但这一轮看到的播放量每次都写回**(`source['discovery_views']` →
+    `storage._observe_views`)。候选在窗口里每天重排一次,发得离采集太近或慢热的视频靠这个数涨上来 ——
+    这是留着多天窗口的全部理由,没有这一步「往回多看几天」只是多存几天旧数。**播放量是随时间变的观测
+    值,新看到的盖旧的,不分对方是估算还是精确**;只动 `views` / `views_seen_at`,发布时间、简介、
+    `approximate`、`metadata_checked_at`、`updated_at` 一个字都不碰。已完成和已移除的不写,不属于本频
+    道归属的不写。**entry 在 Python 这边改完整份写回,不用 `json_set`**:`refresh_metadata` 拿 Python 序
+    列化的文本比 `entry=?`,格式一变它往后每次都是 0 行。回归 `tests/test_youtube_listed_views.py`。
   - 首批 `--playlist-end 10`;**尾部连续 3 条粗日期均早于发现下界且留足两天余量**即停止翻页,否则扩为
     20、40……直到窗口边界、真正列尽或预算用尽(10 不是上限)。不按第一条旧视频停,已读范围内乱序的
     新条目照旧保留。尾部缺日期时停止扩展并报部分完成,不盲扫历史。数字和判据在 `discovery_pages`
@@ -194,8 +207,11 @@
 ### 元数据与候选(`admission` / `storage`)
 
 - **存量候选按预算补齐元数据**(`candidate_metadata.refresh`):整轮 120 秒(`RUN_SECONDS`)、单条不超过
-  30 秒(`VIDEO_SECONDS`);精确快照 6 小时(`TTL_SECONDS`)后进刷新队列,未轮到的保留预排资格,处理前仍须
-  校准;已完成或已排除的不因快照过期重探。这一步只探元数据,不下载、不转录、不调内容模型。**未轮到补元
+  30 秒(`VIDEO_SECONDS`)。**这一步是兜底,不是播放量的主要来源**:播放量够不够新只有
+  `candidate_metadata.fresh` 一份判据,列表刚报过的(`views_seen_at`)和精确快照(`metadata_checked_at`)
+  都算,6 小时(`TTL_SECONDS`)内不探;进队列的只剩列表没给播放量的那几条。列表给的只是播放量,估算条目
+  的日期和简介照旧等 `process` 核实。未轮到的保留预排资格,处理前仍须校准;已完成或已排除的不因快照过
+  期重探。这一步只探元数据,不下载、不转录、不调内容模型。**未轮到补元
   数据不等于频道失败**:只有出口级错误(登录态 / 限流)或该频道整批合格候选都探测失败才升级到频道
   (`source_failures`);视频自己的失败原因、次数与冷却照常记。
   - **队列先排还没核实的估算候选,再按列表位置跨频道轮转**:预算只有 120 秒,不这样排的话新视频会被旧
@@ -223,10 +239,12 @@
   - 回归 `tests/test_youtube_incremental.py`、`tests/test_youtube_incremental_review.py`、
     `tests/test_youtube_incremental_completion.py`。
 - **估算数据不许覆盖已有的精确数据**,判据待在 `storage.discover` 那条 INSERT 自己的 CASE 里;反过来
-  精确照旧覆盖估算。刷新播放量时保留已有简介与精确发布时间,缺失字段不许把已知事实清空或降精度;快照
+  精确照旧覆盖估算。估算盖估算时,不知道播放量的那份不许盖掉知道的那份;`views` 列跟 entry 走同一个
+  CASE,两处永远是同一个数。**播放量的逐日写回不在这条的射程里**(见发现一节的 `_observe_views`:它只
+  换播放量)。刷新播放量时保留已有简介与精确发布时间,缺失字段不许把已知事实清空或降精度;快照
   时间(`entry.metadata_checked_at`)只由 `storage.snapshot` 记,`discover` / `refresh_metadata` /
-  `recalibrate` 三个精确写入口都过它,估算列表不续期(否则重复列一次就把旧快照续成新缓存)。**榜单行要把 `approximate` 带到前端**(`storage.listing`),否
-  则「读不到」被显示成「0 次观看」。
+  `recalibrate` 三个精确写入口都过它,估算列表不续期(否则重复列一次就把旧快照续成新缓存)。**榜单行要把 `approximate` 和 `views_known` 带到前端**
+  (`storage.listing`):前一个标「日期为估算」和播放量前的「约」,后一个分开「不知道」和「0 次观看」。
 - **估算日期不许留到成品里。** 第一次拿到真实元数据时 `admission.calibrate` 把估算的发布时间、播放量
   **连同简介**换成事实值、抹掉 `approximate`,随后用**同一个** `ranking.qualify` 重判
   (`ranking.rejection` 一份口径,`admission` 里不另写窗口判断)。`storage.recalibrate` 的判据

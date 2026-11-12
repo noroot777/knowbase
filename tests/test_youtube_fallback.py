@@ -264,8 +264,9 @@ class EstimateNeverOverwritesFacts(YouTubeFixture):
     def test_the_listing_says_the_view_count_is_unknown_instead_of_zero(self):
         """**估出来的 `views=0` 是「读不到」,面板不能把它显示成「没人看」。**
 
-        flat 列表是从频道列表页发现的,那上面没有播放量。榜单那一行带上这面旗才分得清
-        「0 次观看」和「播放量未知」—— 不带的话等于替 YouTube 说一句它没说过的话。
+        列表那一行没给播放量时写下的 0 不是事实。榜单那一行带上这面旗,前端才知道这条是
+        估出来的(日期要标「估算」、播放量要标「约」或「未知」);「知不知道播放量」本身由
+        `views_known` 说,见 `tests/test_youtube_listed_views.py`。
         反过来钉一边:精确那条不许带旗,否则真实的 0 播放量也被说成未知。
         """
         storage.discover(self.source, [self.guess])

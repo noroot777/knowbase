@@ -52,12 +52,24 @@ def moment(metadata):
 UNDATED = Decision('window', 'deferred', '元数据里没有可靠的发布时间，稍后重新确认', 300)
 
 
+def counted(value):
+    """一个合法的播放量,否则 `None`。「是不是一个播放量」的判据只有这一份。
+
+    0 是有效事实(确实没人看);缺失、布尔、负数、非有限值都是「不知道」,不许写成 0。
+    """
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or not 0 <= value <= 2 ** 63 - 1):
+        return None
+    return int(value)
+
+
 def calibrate(row, metadata):
     """把 entry 里未知的那几项换成元数据里的事实值;读不出事实时间返回 `None`。
 
-    估算日期不许留到成品里:真实发布时间一到手它就必须让位。播放量和简介同理(flat 列表给的
-    `views=0` 和空简介是「不知道」);简介尤其要补回来,`ranking.rejection` 的 AI 判据读的是
-    标题加简介。已经有的那几项不动:事实不许被另一份事实来回换。
+    估算日期不许留到成品里:真实发布时间一到手它就必须让位。播放量和简介同理:估算条目上的
+    播放量要么是「不知道」(0),要么是列表那一行给的约数(`windowed_discovery.lightweight`),
+    都让位给事实值;简介尤其要补回来,`ranking.rejection` 的 AI 判据读的是标题加简介。
+    不是估算条目时已经有的那几项不动:事实不许被另一份事实来回换。
     """
     original = row['entry']
     published = moment(metadata)
@@ -65,9 +77,9 @@ def calibrate(row, metadata):
         return None
     entry = {key: value for key, value in original.items() if key != 'approximate'}
     entry['published'] = published.astimezone(TZ).isoformat()
-    count = metadata.get('view_count')
-    if not original.get('views') and isinstance(count, (int, float)) and not isinstance(count, bool) and count >= 0:
-        entry['views'] = int(count)
+    count = counted(metadata.get('view_count'))
+    if count is not None and (original.get('approximate') or not original.get('views')):
+        entry['views'] = count
     described = str(metadata.get('description') or '').strip()
     if described and not str(original.get('description') or '').strip():
         entry['description'] = described

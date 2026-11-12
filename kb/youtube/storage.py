@@ -130,23 +130,25 @@ def discover(source, entries):
         record(connection, source)
         connection.execute('DELETE FROM youtube_video_sources WHERE source_id=? AND source_url<>?',
                            (source['id'], source['url']))
+        replaces = '''(json_extract(excluded.entry,'$.approximate') IS NOT 1
+                       OR json_extract(youtube_videos.entry,'$.approximate') IS 1
+                          AND (json_extract(excluded.entry,'$.views_seen_at') IS NOT NULL
+                               OR json_extract(youtube_videos.entry,'$.views_seen_at') IS NULL))'''
         for entry in entries:
             if permanently_excluded({'entry': entry}, connection):
                 continue
             entry = snapshot(entry)
-            # 估算数据不许覆盖已有的精确数据(flat 列表只有粗日期和 views=0,见
+            # 估算数据不许覆盖已有的精确数据(flat 列表的日期是粗的、没有简介,见
             # `windowed_discovery.lightweight`);精确数据照旧覆盖估算数据。判据待在这条语句
             # 自己的 CASE 里,不先 SELECT 再决定。
-            # 播放量按「这一份是不是估算来源」判,不按正负判:0 既可能是「不知道」也可能是
-            # 「确实没人看」。判据跟 entry 那一行同源。
-            connection.execute('''INSERT INTO youtube_videos
+            # 估算盖估算时多一道:不知道播放量的那份(没有 `views_seen_at`)不许盖掉知道的那份。
+            # `views` 列跟着 entry 走,同一个 CASE:两处永远是同一个数。已有条目的播放量由
+            # 下面的 `_observe_views` 另写,不靠这条语句。
+            connection.execute(f'''INSERT INTO youtube_videos
                 (video_id,entry,views,updated_at) VALUES(?,?,?,?)
                 ON CONFLICT(video_id) DO UPDATE SET
-                    entry=CASE WHEN json_extract(excluded.entry,'$.approximate') IS NOT 1
-                                 OR json_extract(youtube_videos.entry,'$.approximate') IS 1
-                               THEN excluded.entry ELSE youtube_videos.entry END,
-                    views=CASE WHEN json_extract(excluded.entry,'$.approximate') IS NOT 1
-                               THEN excluded.views ELSE youtube_videos.views END,
+                    entry=CASE WHEN {replaces} THEN excluded.entry ELSE youtube_videos.entry END,
+                    views=CASE WHEN {replaces} THEN excluded.views ELSE youtube_videos.views END,
                     updated_at=excluded.updated_at''',
                 (entry['video_id'], json.dumps(entry, ensure_ascii=False), entry.get('views', 0), reg.now()))
             connection.execute('''INSERT INTO youtube_video_sources(video_id,source_id,source_url,discovery_after)
@@ -158,6 +160,36 @@ def discover(source, entries):
                 committed=CASE WHEN source_url=excluded.source_url THEN committed ELSE 0 END''',
                 (entry['video_id'], source['id'], source['url'],
                  source.get('discovery_after', '') if entry.get('approximate') else ''))
+        _observe_views(connection, source, source.get('discovery_views') or {},
+                       {entry['video_id'] for entry in entries})
+
+
+def _observe_views(connection, source, observed, listed):
+    """把这一轮列频道时看到的播放量写回本频道已有的候选(`listed` 是这一轮刚交回的,上面写过了)。
+
+    播放量是随时间变的观测值,新看到的盖旧的,不分对方是估算还是精确:候选在窗口里每天重排,
+    发得离采集太近或慢热的视频靠这个数涨上来。只动 `views` 和 `views_seen_at`;发布时间、简介、
+    `approximate`、`metadata_checked_at` 一个字都不碰(「估算不盖精确」管的是那几样)。已完成
+    和已移除的不写:它们不再排名。`updated_at` 也不动,这不是状态变化。
+
+    entry 在 Python 这边改完整份写回,不用 `json_set`:`refresh_metadata` 拿 Python 序列化的
+    那份文本比 `entry=?`,SQLite 重排过格式的话它往后每次都是 0 行。读到写之间的保护是调用方
+    已经持有的写事务,外加 `entry=?` 这道 WHERE。
+    """
+    seen_at = time.time()
+    for video_id, views in observed.items():
+        if video_id in listed:
+            continue
+        row = connection.execute('''SELECT entry FROM youtube_videos video
+            WHERE video_id=? AND state NOT IN ('ready','excluded')
+            AND EXISTS(SELECT 1 FROM youtube_video_sources owner WHERE owner.video_id=video.video_id
+                AND owner.source_id=? AND owner.source_url=?)''',
+            (video_id, source['id'], source['url'])).fetchone()
+        if row is None:
+            continue
+        entry = {**json.loads(row['entry']), 'views': views, 'views_seen_at': seen_at}
+        connection.execute('UPDATE youtube_videos SET entry=?,views=? WHERE video_id=? AND entry=?',
+                           (json.dumps(entry, ensure_ascii=False), views, video_id, row['entry']))
 
 
 def rows(source_ids=None, connection=None):
@@ -340,9 +372,10 @@ def listing(source_id=None, limit=100, settings=None):
         result.append({key: row[key] for key in ('video_id', 'source_id', 'channel', 'views',
                       'score', 'score_rank', 'state', 'reason', 'duration')}
                       | {key: entry.get(key, '') for key in ('title', 'url', 'published')}
-                      # 估出来的那条要带上这面旗:flat 列表发现时 `views` 一律写 0,
-                      # 面板不许把「没数据」显示成「0 次观看」。
+                      # 估出来的那条要带上这面旗。`views_known`:列表那一行没给播放量时 `views`
+                      # 写的是 0,面板不许把「没数据」显示成「0 次观看」。
                       | {'approximate': bool(entry.get('approximate')), 'shelf': group,
+                         'views_known': not entry.get('approximate') or 'views_seen_at' in entry,
                          'published_at': published.timestamp() if published else None,
                          'admitted': bool(settings) and group == 'ranked' and admissible(row, settings)})
     return {'items': result, 'total': len(candidates), 'counts': counts, 'shelves': shelves}

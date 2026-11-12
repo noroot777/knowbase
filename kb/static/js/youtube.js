@@ -373,7 +373,10 @@ function youtubeRankItem(item) {
     // 按估算日期分进那一组的,要说一声那天是估的(flat 列表只给粗日期,见 `approximate`)。
     if (item.approximate) facts.push('日期为估算');
   } else if (item.published) facts.push(esc(sourceTime(item.published)));
-  facts.push(item.approximate ? '播放量未知' : item.views + ' 次观看');
+  // 估算条目的播放量是列表那一行的约数;那一行没给就是不知道,不显示成 0。
+  // `??`:静态文件免重启,服务端还是旧进程时没有这个字段,退回旧口径。
+  facts.push((item.views_known ?? !item.approximate)
+    ? (item.approximate ? '约 ' : '') + item.views + ' 次观看' : '播放量未知');
   // 已完成那一格的状态就是格名本身,再写一遍「中文笔记已完成」是同一句话说两次。
   const state = item.state === 'ready' ? '' :
     esc(youtubeRankStates[item.state] || item.state) + (item.reason ? '：' + esc(item.reason) : '');
