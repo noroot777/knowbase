@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """手动收录的网页那一侧:一个地址 → 标题、作者、发布时间、正文。
 
-正文提取只有一份口径(`readable.extract_or_reason`),这里只多出元信息解析和准入判据。
+正文提取只有一份口径(`readable.read`),这里只多出元信息解析和准入判据。
 `admit`(提取 + 判据,连先后顺序一起)由手动收录和订阅正文补抓共用,不是手动收录专用。
 结论分三档(`Admission`:确认为正文 / 确定关卡 / 证据不足),后两档不许合成一档。
 
@@ -245,7 +245,7 @@ def verdict(final_url: str, html: str, body: str = '', *,
         return _SAY_ROUTE, ''
     # 一份 soup 走完所有 DOM 判据。要不要截断按「真标记」量(`readable.markup_size`),不按
     # 整份长度:内联脚本打头的大页面按整份截,组件和登录墙两道只看得到开头,漏一次就是
-    # 把墙当正文永久落库。只在整份超线时才去量(短路顺序同 `extract_or_reason`)。
+    # 把墙当正文永久落库。只在整份超线时才去量(短路顺序同 `readable.read`)。
     text = html or ''
     if len(text) > readable.MAX_HTML and readable.markup_size(text) > readable.MAX_HTML:
         text = text[:readable.MAX_HTML]
@@ -386,8 +386,9 @@ class Admission(NamedTuple):
 
     - `body` 非空 = 确认为正文,可以写库(调用方那道 `limit` 已经生效)。
     - `gate` 非空 = 确定关卡:对方拦着,说得出下一步。
-    - `unsure` 非空 = 证据不足:一律不写库,补抓那一侧另留待办(`fulltext.held`)。
-    - `why` = 「读不懂」的那半句(`readable.extract_or_reason` 给),只在 `unsure`、`body`
+    - `unsure` 非空 = 证据不足:一律不写库,补抓那一侧另留待办(`fulltext.held`)。两个来处:
+      `verdict` 那几道,和提取器自己确认不了读到的是不是正文(`readable.Reading.doubt`)。
+    - `why` = 「读不懂」的那半句(`readable.Reading.why`),只在 `unsure`、`body`
       都空时才有意义。
 
     判决字段分开而不合成一个「拒绝原因」:两条链路按档落地不同,不许让调用方去匹配话术。
@@ -413,13 +414,13 @@ def admit(final_url: str, html: str, limit: int | None = None, *,
     `limit=None` = 不截(补抓那一侧原样入库,按 `fulltext.MAX_TRIES` 计次)。
     话术留给调用方(`grab._next_step`、补抓的失败明细):落地不同,准入相同。
     """
-    body, reason = readable.extract_or_reason(html)
-    if limit is not None:
-        body = body[:limit]
+    seen = readable.read(html)
+    body = seen.text if limit is None else seen.text[:limit]
     gate, unsure = verdict(final_url, html, body, headers=headers)
-    if gate or unsure:
-        return Admission('', gate, unsure, '')
-    return Admission(body, '', '', reason)
+    if gate or unsure or seen.doubt:
+        # 提取器自己确认不了的(`Reading.doubt`)排在这八道后面:关卡说得出下一步,先听它的。
+        return Admission('', gate, unsure or ('' if gate else seen.doubt), '')
+    return Admission(body, '', '', seen.why)
 
 
 def title_fallback(soup_title: str, body: str, host: str) -> str:

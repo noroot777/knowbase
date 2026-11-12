@@ -12,26 +12,16 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 from kb.feeds.fetching import plain
+from kb.feeds.readable_size import markup_size
+from kb.feeds.readable_stream import settle
 
 # 页面大小上限。打分成本是 O(节点数 × 深度);真遇到超大页面宁可直接说「读不懂」,
 # 也不要把一轮同步卡在一次提取上。
 MAX_HTML = 3 * 1024 * 1024
-# 这条线量的是「要建成树的那部分」,不是整份文件有多长(`markup_size`):脚本和样式的内容
-# 是原始文本,不建树。**不变量:扣掉的那部分不许超过 html.parser 会当成原始文本的范围;
-# 判不准只许多算,不许少算**(少算 = 预算形同虚设,多算顶多拒掉一篇)。所以不许用无上下文的
-# 正则去认,要真的走一遍标签流:认注释、认声明、按 html.parser 的规矩确认开标签收口。
-# 游标只进不退,O(len);只在整份超线时才扫。
-#: 标签里「值的界符或标签收口」那几个字符。**`=` 也要认**:引号只有紧跟在 `=` 后面
-#: 才是值的界符 —— `<div don't>` 里那个撇号是属性名的一部分,真解析器在 `>` 处收口。
-_ATTR_OR_END = re.compile(r'[>"\'=]')
-#: 标签名。字符集照 html.parser 的 `tagfind_tolerant`。
-_TAG_NAME = re.compile(r'[a-zA-Z][^\s/>\x00]*')
-#: 原始文本元素的闭标签。**宽着收**:早一点认出结束 = 少扣一点 = 偏向拒稿那一头。
-_RAW_CLOSE = {'script': re.compile(r'</\s*script', re.I),
-              'style': re.compile(r'</\s*style', re.I)}
+# 这条线量的是「要建成树的那部分」,不是整份文件有多长(见 `readable_size.markup_size`)。
 MAX_CANDIDATES = 4000
 # 嵌套层数上限,和上面两条是同一笔预算:剔噪和打分的成本都是 O(节点数 × 深度)(每个容器要数
 # 一遍自己里面的字),层数不封顶时一页几千层的包装就是几千万次。真实页面在 70 层以内。
@@ -216,72 +206,6 @@ def substance(text: str) -> int:
     return total
 
 
-def _tag_end(html: str, lt: int) -> tuple[int, bool] | None:
-    """这个开标签收口在哪:`(">" 的下标, 是不是自闭合)`。拿不准返回 None。
-
-    按 html.parser 的起始标签文法走,不按直觉:
-    - 引号只有紧跟 `=` 才是值的界符(`<div don't>` 的撇号在属性名里);
-    - 引号没收口、或者收口之后紧跟着不该跟的东西,整个标签就不算标签:真解析器把这一段
-      当文本发出去、不进 cdata。返回 None,调用方一个字节都不扣。
-    """
-    at, after_equals = lt + 1, False
-    while (hit := _ATTR_OR_END.search(html, at)) is not None:
-        char = hit.group()
-        if char == '>':
-            return hit.start(), html[hit.start() - 1] == '/'
-        if char == '=':
-            after_equals, at = True, hit.end()
-            continue
-        if not after_equals:
-            at = hit.end()
-            continue
-        quoted = html.find(char, hit.end())
-        if quoted < 0 or html[quoted + 1:quoted + 2] not in ('', ' ', '\t', '\n', '\r',
-                                                            '\x0c', '/', '>'):
-            return None
-        at, after_equals = quoted + 1, False
-    return None
-
-
-def markup_size(html: str) -> int:
-    """这份 HTML 里要建成树的那部分有多大(扣掉脚本和样式的内容)。
-
-    不变量见 `_ATTR_OR_END` 上面那段:拿不准一律不扣 —— 认不出的标签直接收工(剩下的全算真标记)。
-    """
-    total, raw, at = len(html), 0, 0
-    while (lt := html.find('<', at)) >= 0:
-        if html.startswith('<!--', lt):
-            # 注释整段跳过,但它的字节照旧算真标记:注释里的 `<script>` 不开原始文本模式。
-            if (end := html.find('-->', lt + 4)) < 0:
-                break
-            at = end + 3
-            continue
-        if html.startswith('<!', lt) or html.startswith('<?', lt):
-            if (end := html.find('>', lt + 2)) < 0:
-                break
-            at = end + 1
-            continue
-        closing = html.startswith('</', lt)
-        name = _TAG_NAME.match(html, lt + 2 if closing else lt + 1)
-        if name is None:
-            at = lt + 1                  # `<` 后面不是标签名 = 这就是正文里的一个尖括号
-            continue
-        if (closed := _tag_end(html, lt)) is None:
-            break
-        gt, selfclosing = closed
-        at = gt + 1
-        # 自闭合的 `<script/>` 不开原始文本模式(html.parser 走的是 `handle_startendtag`)。
-        if closing or selfclosing or name.group().lower() not in _RAW_CLOSE:
-            continue
-        if (end := _RAW_CLOSE[name.group().lower()].search(html, at)) is None:
-            # 没有闭合标签 = 剩下的整份都是这一段的内容(html.parser 也是这么收场的)。
-            raw += total - at
-            break
-        raw += end.start() - at
-        at = end.end()
-    return total - raw
-
-
 def _gone(node) -> bool:
     """这个节点已经被别人连根拔掉了吗。
 
@@ -303,18 +227,24 @@ _NEVER_WRAPS = re.compile(
 # 整个名字就是这个词 = 它在说自己(`class="hidden"`);只是名字的一截
 # (`overflow-hidden`、`field-label-hidden`)说的是别的东西怎么摆。
 _HIDDEN_NAMES = frozenset('hidden offscreen sr-only screen-reader skip'.split())
+
 # 按 class / id 认外围部件只对这几种标签做(见 `_strip`)。
 _NAMED_TAGS = ('div', 'section', 'ul', 'ol', 'figure', 'table')
-# `_strip` 留给 `_extract` 的两个记号。第二遍:被放行的容器身上打 `_SPARED`(选中的正文跟它
-# 有没有关系);第一遍:主体外面够当一篇正文的容器照剔,在它父节点上打 `_LOST`(它是从谁里面剔走的)。
+# `_strip` 留给 `_extract` 的两个记号,**只在页面没有主体时用**。第二遍:被放行的容器身上打
+# `_SPARED`(选中的正文跟它有没有关系);第一遍:够当一篇正文的容器照剔,在它父节点上打 `_LOST`
+# (它是从谁里面剔走的)。
 _SPARED = 'data-kb-spared'
 _LOST = 'data-kb-lost'
-# 拿下来的小块在原地留的空位(见 `_strip`):不是候选标签、没有字,打分和输出都看不见它。
+# 量外层时拿下来的小块在原地留的空位(见 `_strip`)。
 _SLOT = 'kb-slot'
-# 两遍读的是不是同一段话(见 `extract_or_reason`、`_adds`):正文那一块有这么大比例的字第一遍
-# 没读到,就不是。只拿来认「同一段话的两份」,不拿来量一块字值不值得留。
+# 页面没有主体时两遍的结果怎么比(见 `read`、`_adds`):第二遍有这么大比例是第一遍没有的字,
+# 两遍选中的就不是同一块。
 _NEW_SHARE = 0.5
 _SHINGLE = 8
+#: 证据不足的那几句(`Reading.doubt`),口径同 `grab_page` 那几句:以「看不出哪一段是正文」收尾。
+_SAY_SCRAPS = '这一页的主要区域里只有零碎的小块，看不出哪一段是正文'
+_SAY_APART = '这一页圈出来的那一篇和读到的不是同一块，看不出哪一段是正文'
+_SAY_PART = '这一页圈出来的那一篇里链接太多，读到的只是其中一块，看不出哪一段是正文'
 
 
 def _adds(text: str, known: str) -> float:
@@ -374,9 +304,8 @@ def _within(node, ids: set[int]) -> bool:
     return any(id(parent) in ids for parent in node.parents)
 
 
-def _subject(root, layout: list):
-    """页面自己圈出来的那篇文章:`<article>` 里信得过的那个;一个都没有才退一层看 `<main>`。
-    都信不过返回 None。
+def _subject(root, layout: list, name: str):
+    """页面用 `<name>` 圈出来的那一篇:信得过的那个,没有返回 None。
 
     **作证的只有页面圈出来的东西**:信得过 = 自己名下的字(`_own`)够当一篇正文(`MIN_CHARS`),
     而且比同一格里别的够当正文的同名标签加起来还多。格 = 包着它的最近一层够当一篇正文的
@@ -384,22 +313,21 @@ def _subject(root, layout: list):
     当主体,真正的正文会被当成外围剔掉。套在它里面的同名标签不算对手(那是它的评论)。
     **旁边没人圈的字不参与**:文章底下一段没起对名字的讨论再长,也不能让文章不算文章。
     一格里只有字最多的那个可能比得过,每格只看一个。
-    **什么时候认是定死的**(见 `_strip`):不够当正文的布局类小块拿下来之后(它们的字不算谁
-    名下的),够当正文的那些剔掉之前(认完了才知道哪些在它里面)。
+    **量的时候它里面的东西都得在树上**(见 `_strip`):先把一部分拿掉再量,等于拿「假定它们
+    不是正文」去证明「这里没有正文」。
     """
     cells = {id(node) for node in layout}
-    for name in _SEMANTIC:
-        groups = {}
-        for node in root.find_all(name):
-            own = _own(node)
-            if own >= MIN_CHARS:
-                cell = next((id(parent) for parent in node.parents if id(parent) in cells), 0)
-                groups.setdefault(cell, []).append((own, node))
-        tops = [(max(group, key=lambda pair: pair[0]), group) for group in groups.values()]
-        for (own, node), group in sorted(tops, key=lambda top: -top[0][0]):
-            if own > sum(other for other, rival in group
-                         if rival is not node and not _within(rival, {id(node)})):
-                return node
+    groups = {}
+    for node in root.find_all(name):
+        own = _own(node)
+        if own >= MIN_CHARS:
+            cell = next((id(parent) for parent in node.parents if id(parent) in cells), 0)
+            groups.setdefault(cell, []).append((own, node))
+    tops = [(max(group, key=lambda pair: pair[0]), group) for group in groups.values()]
+    for (own, node), group in sorted(tops, key=lambda top: -top[0][0]):
+        if own > sum(other for other, rival in group
+                     if rival is not node and not _within(rival, {id(node)})):
+            return node
     return None
 
 
@@ -410,25 +338,26 @@ def _unclaimed(node, name: str) -> int:
     return _prose(node) - sum(_prose(body) for body in found if not _within(body, nested))
 
 
-def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, object]:
-    """剔掉外围部件。返回 `(第一遍剔掉过够当一篇正文的布局类容器吗, 文章主体)`。
+def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, object, bool]:
+    """剔掉外围部件。返回 `(没有主体的页面上第一遍剔掉过够当一篇正文的布局类容器吗, 文章主体,
+    主要区域里是不是只有零碎小块)`。
 
     顺序是定死的:
-    ①标签、位置、属性说了不是正文的,和 `_disowned` 的那几类,无条件先剔;
-    ②布局类名字的容器**从里到外**分两堆:够当一篇正文的,和不够的。不够的先从树上拿下来
-      (原地留一个空位)—— 量外层时里层的小块已经不在它的字数里:一段注定要剔的东西再长,
-      也不许改变外层的去留,也不许替谁凑够「一篇正文」。
-    ③认文章主体(`_subject`)。在小块拿下来之后认:一个 `<main>` 里只有一堆零碎的小块时,
-      不能靠它们凑成主体。
-    ④**去留看它跟主体的关系,名字排在后面**:
-      - **在主体里面的不按名字剔**:够当正文的留在原处,拿下来的小块放回空位。页面圈出来的
-        文章里,一块叫 `overflow-hidden` 的结论、一段叫 `widget` 的代码就是文章的一块,名字
-        只说了它怎么摆。只有它自己还是一堆链接时才剔(`_heap`):分享条、翻页、标签串。
-        **两遍都这样** —— 主体只要还在,它的每一块就都在,用不着事后比谁的字多来补。
-      - **包着主体的**:第一遍信名字照剔(主体跟着没了,留 `_LOST`),第二遍放行。
-      - **跟主体不沾边的,和页面没有主体时**:小块两遍都不要。够当正文的,第一遍照剔留
-        `_LOST`;第二遍没有主体就都放行(没有依据在几块之间取舍),有主体就只放行「没被
-        圈起来的字不比主体少」的(正文没圈、圈起来的只是张卡片)。
+    ①标签、位置、属性说了不是正文的,和 `_disowned` 的那几类,无条件先剔。
+    ②布局类名字的容器**从里到外**分两堆:够当一篇正文的,和不够的(小块)。量外层时里层的小块
+      先拿下来:一段注定要剔的东西再长,也不许替外层凑够「一篇正文」。量完全部放回去。
+    ③认文章主体(`_subject`),**这时什么都还没按名字剔**。`<article>` 说的是「这是一篇独立的
+      内容」:它里面的字全算,切成多少个布局名字的小块都算。没有信得过的 `<article>` 才看
+      `<main>` —— 它只说了「这一片是页面的主要区域」,里面可以有正文也可以有页面零件,所以它
+      名下不算小块的字也得够一篇正文;不够的那种(实测:议题页的元信息栏)不当主体,另外记
+      一笔(`scraps`):分不出那是切碎了的正文还是页面零件,读到了别的东西也不许当成确认过的正文。
+    ④**有主体的页面,去留只看跟主体的关系,不分第几遍**:
+      - 在主体里面的不按名字剔,多短都不剔。只有它自己还是一堆链接的小块才剔(`_heap`)。
+      - 包着主体的不剔。
+      - 跟主体不沾边的:小块不要;够当正文的,只有「没被圈起来的字不比主体少」才留 —— 分不出
+        哪一块是正文(正文没圈、圈起来的只是张卡片),就两块都留,不在它们之间挑。
+      **没有主体的页面**:小块不要;够当正文的,第一遍信名字照剔(留 `_LOST`),第二遍都放行
+      (打 `_SPARED`,没有依据在几块之间取舍)。
     「够当一篇正文」= 不在链接上的字到了 `MIN_CHARS`,或者里面有页面明说的文章主体(`_stated`)。
     """
     for node in soup(_DROP_TAGS):
@@ -439,9 +368,7 @@ def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, obje
             node.decompose()
     if not hidden:
         # 带 `hidden` 属性的不要:脚本渲染的页面上留下的常是这种备用文案(给读屏器的整句标题、
-        # 「加载中」、登录提示)。只有第一遍什么都没读出来之后的那一遍这么剔(见
-        # `extract_or_reason`):第一遍不能剔,流式渲染的站点把正文先放在 `<div hidden id="S:1">` 里;
-        # 第一遍读出了字的,第二遍也不能剔,它只许比第一遍多、不许少。
+        # 「加载中」、登录提示)。只有第一遍什么都没读出来之后的那一遍这么剔(见 `read`)。
         for node in soup.find_all(hidden=True):
             if not _gone(node):
                 node.decompose()
@@ -451,7 +378,7 @@ def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, obje
     for node in named:
         if not _gone(node) and _disowned(node):
             node.decompose()
-    weighty, slots = [], []
+    weighty, small, slots = [], [], []
     for node in reversed(named):                                       # 倒过来 = 从里到外
         if _gone(node):
             continue
@@ -461,39 +388,78 @@ def _strip(soup, lenient: bool = False, hidden: bool = True) -> tuple[bool, obje
             slot = soup.new_tag(_SLOT)
             node.replace_with(slot)
             slots.append((slot, node))
-    subject = _subject(soup, weighty)
+            small.append(node)
+    for slot, node in slots:
+        slot.replace_with(node)
+    scraps, subject = False, _subject(soup, weighty, 'article')
+    if subject is None and (subject := _subject(soup, weighty, 'main')) is not None:
+        nested = {id(node) for node in small}
+        apart = sum(_prose(node) for node in small
+                    if not _within(node, nested) and node.find_parent('main') is subject)
+        if _own(subject) - apart < MIN_CHARS:
+            scraps, subject = True, None
     around, inside, most = set(), set(), 0
     if subject is not None:
         around, inside, most = {id(parent) for parent in subject.parents}, {id(subject)}, _own(subject)
+    back = []
+    for node in reversed(small):                                       # 外层先到
+        if _gone(node) or id(node) in around:
+            continue
+        if _within(node, inside):
+            back.append(node)
+        else:
+            node.decompose()
     cut = False
     for node in reversed(weighty):                                     # 外层先到
-        if _gone(node) or _within(node, inside):
+        if _gone(node) or id(node) in around or _within(node, inside):
             continue
-        if not lenient:
+        if subject is not None:
+            if _unclaimed(node, subject.name) < most:
+                node.decompose()
+        elif lenient:
+            node[_SPARED] = ''
+        else:
             cut = True
             node.parent[_LOST] = ''
             node.decompose()
-        elif id(node) in around or subject is None or _unclaimed(node, subject.name) >= most:
-            node[_SPARED] = ''
-        else:
-            node.decompose()
-    back = []
-    for slot, node in reversed(slots):                                 # 外层先放回,里层的空位在它里面
-        if not _gone(slot) and _within(slot, inside):
-            slot.replace_with(node)
-            back.append(node)
-        elif not _gone(slot):
-            slot.decompose()
     for node in reversed(back):                                        # 从里到外
-        if _heap(node):
+        if not _gone(node) and _heap(node):
             node.decompose()
-    return cut, subject
+    return cut, subject, scraps
+
+
+def _dense(node) -> bool:
+    return _link_density(node, len(node.get_text(' ', strip=True))) > MAX_LINK_DENSITY
 
 
 def _heap(node) -> bool:
     """这个容器自己是一堆链接吗(导航、分享条、标签串、相关阅读)。线跟 `_score` 是同一条。"""
-    return (_prose(node) < MIN_CHARS
-            and _link_density(node, len(node.get_text(' ', strip=True))) > MAX_LINK_DENSITY)
+    return _prose(node) < MIN_CHARS and _dense(node)
+
+
+def _thin(subject) -> None:
+    """主体自己链接太多、整个打不上分时,把它里面的链接堆拿掉(从里到外,叫不叫布局名字都拿)。
+
+    这种主体多半是正文后面跟着几串「延伸阅读」「最新文章」。不拿掉的话只有两条路:整个不读;
+    或者只读打分最高的那一小块 —— 那一块之外的标题、导语、文末的一句提醒就悄悄没了。
+    只在主体整个过了那条线时才做:读得出的主体里,链接列表照旧是它的一部分。
+    """
+    for node in reversed(subject.find_all(_NAMED_TAGS)):
+        if not _gone(node) and _heap(node):
+            node.decompose()
+
+
+def _left_out(subject, chosen) -> bool:
+    """主体里、`chosen` 那一块之外,还有不在链接上的字吗(光是标点和分隔符不算)。"""
+    for text in subject.find_all(string=True):
+        if type(text) is not NavigableString or not any(map(str.isalnum, text)):
+            continue
+        for parent in text.parents:
+            if parent is chosen or parent.name == 'a':
+                break
+            if parent is subject:
+                return True
+    return False
 
 
 def _link_density(tag, length: int) -> float:
@@ -560,38 +526,50 @@ def boilerplate_reason(text: str) -> str:
     return ''
 
 
+class Reading(NamedTuple):
+    """`read` 的结论。
+
+    - `text` 非空 = 读到的正文;`why` = 读不懂时说得出的那半句(只有样板区这一档有)。
+    - `doubt` 非空 = 读到了字,却确认不了它是正文(那半句话):调用方不许当成正文写库
+      (`grab_page.admit` 把它当「证据不足」扣留)。
+    """
+    text: str = ''
+    why: str = ''
+    doubt: str = ''
+
+
+def read(html: str) -> Reading:
+    """把一页读成正文。见 `Reading`。
+
+    **页面圈出了主体的,一遍读完**:主体整个在结果里(`_strip` 不按名字动它,`_extract` 选出来的
+    那一块得含着它),没有哪一步在「这一遍读到的」和「另一遍读到的」之间挑。这一遍读不出字时照样
+    有下一遍(剔掉带 `hidden` 的再读),那一遍守的是同一条规矩。
+    **没有主体的页面才有第二遍**:第一遍按名字剔掉过够当一篇正文的布局类容器、读到的又不在一个
+    没被动过的 `<article>` / `<main>` 里时,「非空」证明不了读到的就是正文;第一遍什么都没读出来
+    时也再读一遍。第二遍只放宽一处(那些容器放行,其余门槛原样),它选中的出自被放行的容器、
+    而且大半是第一遍没读到的字才用它 —— 没有主体,多出来的那一块分不出是正文的一段还是侧栏。
+    """
+    if not html or (len(html) > MAX_HTML and markup_size(html) > MAX_HTML):
+        return Reading()
+    seen = first = _extract(html, lenient=False)
+    if not first.text or first.wrapped:
+        again = _extract(html, lenient=True, hidden=bool(first.text))
+        if not first.text:
+            seen = again if again.text else _Read(why=first.why or again.why)
+        elif again.text and again.wrapped and _adds(again.text, first.text) > _NEW_SHARE:
+            seen = again
+    return Reading(seen.text, seen.why, seen.doubt)
+
+
 def extract_or_reason(html: str) -> tuple[str, str]:
     """`(正文纯文本, 读不懂的原因)`。正文非空时原因必为空,反之不一定。
 
     带理由的只有样板区这一档(给面板说得出是哪一类),别的读不懂两个都是空串。
     `boilerplate_reason` 判中就整个作废,不退而取次优(次优多半是同一摊边角文字)。
+    确认不了的(`Reading.doubt`)在这里按读不懂算;要那半句话的走 `read`。
     """
-    if not html or (len(html) > MAX_HTML and markup_size(html) > MAX_HTML):
-        return '', ''
-    first = _extract(html, lenient=False)
-    if first.text and not first.wrapped:
-        return first.text, ''
-    # 第二遍只放宽一处:第一遍按名字整个剔掉的、够当一篇正文的布局类容器,包着文章主体的放行,
-    # 别的按 `_strip` 里那几条;其余门槛原样。两种情形进来:①第一遍什么都没读出来;②第一遍
-    # 读出了字,却是在剔掉这样一个容器之后 —— 「非空」证明不了读到的就是正文。
-    # **②问的是「第一遍读的是不是正文那一块」,不是「谁的字多」。** 同一篇文章的几块在不在,
-    # `_strip` 两遍都管着:主体在第一遍里要么整个还在(那它的每一块都在),要么整个被剔了 ——
-    # 所以走到这里时两遍读的是两块不同的东西,没有「同一篇、一遍全一遍缺」这种要靠比字数来
-    # 补的情形。前提都是第二遍选中的出自被放行的那一层(`_SPARED`):
-    # - 页面有主体、第一遍读的是一块看得见的字:它不是主体(主体那时被剔了),用第二遍的。
-    # - 第一遍读的是一块藏着的字(`hidden`),或者页面没有主体:看正文那一块(主体;没有主体
-    #   就是第二遍选中的那块)说的话第一遍读到了没有。大半没读到,第一遍读的是另一块,换;
-    #   读到了就不换 —— 流式渲染的页面上,藏着的那份是干净正文,主体是它渲染出来、夹着页面
-    #   部件的那一份,同一段话的两份。这里比字,比的是「是不是同一段话」。
-    again = _extract(html, lenient=True, hidden=bool(first.text))
-    if not first.text:
-        return (again.text, '') if again.text else ('', first.why or again.why)
-    if not (again.text and again.wrapped):
-        return first.text, ''
-    if again.said and not first.veiled:
-        return again.text, ''
-    fresh = _adds(again.said or again.text, first.text) > _NEW_SHARE
-    return (again.text, '') if fresh else (first.text, '')
+    seen = read(html)
+    return ('', seen.why) if seen.doubt else (seen.text, seen.why)
 
 
 def _too_deep(soup) -> bool:
@@ -604,52 +582,61 @@ def _too_deep(soup) -> bool:
 
 
 class _Read(NamedTuple):
-    """`_extract` 一遍的结果。
-
-    - `wrapped`:第二遍是「选中的正文出自(或含着)被放行的那一层」;第一遍是「这个结果信不过」
-      —— 文章主体跟着包它的那一层被剔了;或者剔掉过一个够当一篇正文的布局类容器,而且页面没有
-      把正文圈在它外面。圈 = 选中的那一块所在的 `<article>` / `<main>`:那一块是从圈外剔走的,
-      就是页面自己说了它不属于文章(文章旁边再长的 widget 区也是外围);从圈里剔走的不算。
-    - `said`:只在第二遍给,文章主体(`_subject`)的纯文本;没有主体是空串。
-    - `veiled`:选中的那一块待在带 `hidden` 属性的容器里(流式渲染先放在那儿的那一份)。
-    """
+    """`_extract` 一遍的结果。`wrapped` 只在没有主体的页面上有意义:第一遍是「这个结果信不过」
+    (剔掉过一个够当一篇正文的布局类容器,而且选中的那一块不在一个没被动过的 `<article>` /
+    `<main>` 里);第二遍是「选中的出自(或含着)被放行的那一层」。"""
     text: str = ''
     why: str = ''
     wrapped: bool = False
-    said: str = ''
-    veiled: bool = False
+    doubt: str = ''
 
 
 def _extract(html: str, lenient: bool, hidden: bool = True) -> _Read:
     soup = BeautifulSoup(html, 'html.parser')
     if _too_deep(soup):
         return _Read()
-    wrapped, subject = _strip(soup, lenient, hidden)
-    lost = subject is not None and _gone(subject)        # 只在第一遍会:主体跟着包它的那一层没了
-    said = plain(str(subject)) if lenient and subject is not None else ''
+    settle(soup, html)
+    wrapped, subject, scraps = _strip(soup, lenient, hidden)
+    if subject is not None and _dense(subject):
+        _thin(subject)
     root = soup.find('body') or soup
     candidates = root.find_all(_CANDIDATE_TAGS)
     if len(candidates) > MAX_CANDIDATES:
-        return _Read(wrapped=wrapped, said=said)
+        return _Read(wrapped=wrapped)
     # root 自己也要参赛:很多页面清掉外围部件之后 <body> 下面就直接是 <p> 了,
     # 压根没有一个包住正文的容器。
     scored = [(root, _score(root)), *((c, _score(c)) for c in candidates)]
     best, score = max(scored, key=lambda pair: pair[1])
     if score <= 0:
-        return _Read(wrapped=wrapped, said=said)
-    chosen = _shrink(best, score)
-    if lenient:
+        return _Read(wrapped=wrapped)
+    chosen, doubt = _shrink(best, score), ''
+    if subject is not None:
+        # **主体一定整个在结果里**,这是结果选择这一层唯一的规矩:选中的那一块含着它(或者就是它)
+        # 才算数。别的情形都得有说得出的覆盖依据,说不出就是「确认不了」,不许当成确认过的正文:
+        # - 选中的在它里面,它自己读得出(不是链接堆):选中的只是打分更高的一截,交主体整个。
+        # - 选中的在它里面,它拿掉链接堆之后还是链接太多:整个交出去是把目录当正文;只有它在
+        #   选中那一块之外一个不在链接上的字都没有时,交那一块才没有少东西。
+        # - 选中的跟它不沾边(旁边一块没人圈的字分数更高):分不出哪一块是正文。
+        if chosen is not subject and not _within(subject, {id(chosen)}):
+            if not _within(chosen, {id(subject)}):
+                doubt, chosen = _SAY_APART, subject
+            elif not _dense(subject):
+                chosen = subject
+            elif _left_out(subject, chosen):
+                doubt = _SAY_PART
+    elif scraps:
+        doubt = _SAY_SCRAPS
+    elif lenient:
         mark = {_SPARED: True}
         wrapped = bool(chosen.has_attr(_SPARED) or chosen.find_parent(attrs=mark) or chosen.find(attrs=mark))
-    elif wrapped and not lost:
+    elif wrapped:
         circle = chosen if chosen.name in _SEMANTIC else chosen.find_parent(list(_SEMANTIC))
         wrapped = circle is None or circle.has_attr(_LOST) or circle.find(attrs={_LOST: True}) is not None
-    veiled = chosen.has_attr('hidden') or chosen.find_parent(hidden=True) is not None
     text = plain(str(chosen))
     why = '' if len(text) < MIN_CHARS else boilerplate_reason(text)
     if why or len(text) < MIN_CHARS:
         text = ''
-    return _Read(text, why, wrapped, said, veiled)
+    return _Read(text, why, wrapped, doubt if text else '')
 
 
 def extract(html: str) -> str:
