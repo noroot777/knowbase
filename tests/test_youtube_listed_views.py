@@ -153,6 +153,33 @@ class ListedViews(YouTubeFixture):
         self.assertEqual((4200, 4200), (row['views'], row['entry']['views']))
         self.assertEqual(2, len(row['owners']), '第二个频道的归属没有记上')
 
+    def test_another_channels_first_listing_still_updates_a_verified_video(self):
+        """一条已经核实过的视频被第二个频道**头一次**列出来:精确的那份 entry 原样留着
+        (估算不盖精确),可这一行带来的播放量要写进去 —— 「这一轮交回过它」不等于「写了它」。"""
+        precise = {**self.entry(views=5000), 'metadata_checked_at': 1.0}
+        prepared = sync_window.prepare(self.source, self.scope, settings=self.settings)
+        with patch.object(storage, 'snapshot', side_effect=lambda entry: entry):
+            storage.discover(prepared, [precise])
+        self.assertEqual(1, len(self.listed(self.channel(2), (1, 9100, 'Retitled by the listing'))),
+                         '前提:第二个频道没见过这一条,它是当新条目交回来的')
+        row = self.stored()
+        self.assertEqual((9100, 2), (row['views'], len(row['owners'])))
+        entry = row['entry']
+        self.assertEqual(9100, entry.pop('views'))
+        self.assertIsInstance(entry.pop('views_seen_at'), float)
+        self.assertEqual({key: value for key, value in precise.items() if key != 'views'}, entry)
+
+    def test_a_verified_entry_handed_in_keeps_its_own_count(self):
+        """**反过来钉一边**:这一轮自己交回的精确条目带的是刚核实的事实值,同一轮列表上的
+        约数不许盖它。"""
+        precise = {**self.entry(views=8512), 'metadata_checked_at': 1.0}
+        prepared = {**sync_window.prepare(self.source, self.scope, settings=self.settings),
+                    'discovery_views': {precise['video_id']: 8500}}
+        storage.discover(prepared, [precise])
+        row = self.stored()
+        self.assertEqual((8512, 8512), (row['views'], row['entry']['views']))
+        self.assertNotIn('views_seen_at', row['entry'])
+
     def test_a_guess_with_a_count_replaces_one_without(self):
         """反过来那一边:带着播放量来的估算照旧盖掉不知道的那份,`views` 列跟着走。"""
         self.listed(self.source, (1, None))

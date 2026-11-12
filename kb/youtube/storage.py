@@ -142,8 +142,8 @@ def discover(source, entries):
             # `windowed_discovery.lightweight`);精确数据照旧覆盖估算数据。判据待在这条语句
             # 自己的 CASE 里,不先 SELECT 再决定。
             # 估算盖估算时多一道:不知道播放量的那份(没有 `views_seen_at`)不许盖掉知道的那份。
-            # `views` 列跟着 entry 走,同一个 CASE:两处永远是同一个数。已有条目的播放量由
-            # 下面的 `_observe_views` 另写,不靠这条语句。
+            # `views` 列跟着 entry 走,同一个 CASE:两处永远是同一个数。这条语句没换掉的那份
+            # entry(已有的精确条目),它的播放量由下面的 `_observe_views` 另写。
             connection.execute(f'''INSERT INTO youtube_videos
                 (video_id,entry,views,updated_at) VALUES(?,?,?,?)
                 ON CONFLICT(video_id) DO UPDATE SET
@@ -161,11 +161,16 @@ def discover(source, entries):
                 (entry['video_id'], source['id'], source['url'],
                  source.get('discovery_after', '') if entry.get('approximate') else ''))
         _observe_views(connection, source, source.get('discovery_views') or {},
-                       {entry['video_id'] for entry in entries})
+                       {entry['video_id'] for entry in entries if not entry.get('approximate')})
 
 
-def _observe_views(connection, source, observed, listed):
-    """把这一轮列频道时看到的播放量写回本频道已有的候选(`listed` 是这一轮刚交回的,上面写过了)。
+def _observe_views(connection, source, observed, exact):
+    """把这一轮列频道时看到的播放量写回本频道名下的候选。
+
+    **「这一轮交回过这一条」不等于「上面那条语句写了它」**:估算条目撞上已有的精确条目时
+    entry 原样留着(估算不盖精确),它带来的播放量只能从这里进去 —— 别的频道头一次列到一条
+    已经核实过的视频就是这样。只有这一轮自己交回的精确条目(`exact`)跳过:它带的是刚核实的
+    事实值,不拿列表的约数去盖。
 
     播放量是随时间变的观测值,新看到的盖旧的,不分对方是估算还是精确:候选在窗口里每天重排,
     发得离采集太近或慢热的视频靠这个数涨上来。只动 `views` 和 `views_seen_at`;发布时间、简介、
@@ -178,7 +183,7 @@ def _observe_views(connection, source, observed, listed):
     """
     seen_at = time.time()
     for video_id, views in observed.items():
-        if video_id in listed:
+        if video_id in exact:
             continue
         row = connection.execute('''SELECT entry FROM youtube_videos video
             WHERE video_id=? AND state NOT IN ('ready','excluded')
