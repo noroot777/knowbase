@@ -34,6 +34,7 @@ from kb.pipeline_stages import (
     _run_wiki,
     crawl_channels,
     extract_told,
+    gate_refused,
     run_scopes,
     source_pending,
     source_status,
@@ -163,16 +164,15 @@ def _one_source_inline(stages: list[str], crawl_filter: dict | None, owner: str,
             try:
                 _run_crawl(crawl_filter)
             except NoEvidence as exc:
-                # 抓取那道闸拦住了(这一轮在账本上登记不上,见
-                # `fetch_rounds.open_round`)。照抛(不能让后面的导出往 vault 落文章),
-                # 但原因要先写进阶段卡片:`_end_run` 只改 pending/running 的卡片,
-                # 不会盖掉这张 error。
-                _stage("crawl", "error", str(exc))
-                _log(f"抓取没有起跑:{exc}")
+                gate_refused("crawl", exc)
                 raise
         if "export" in stages and not _state.get("stop_requested"):
             if flow.advance(owner, node, "export"):
-                _run_export(crawl_filter)
+                try:
+                    _run_export(crawl_filter)
+                except NoEvidence as exc:
+                    gate_refused("export", exc)
+                    raise
             else:
                 _settle_skipped("export", CUT_EXPORT)
     finally:

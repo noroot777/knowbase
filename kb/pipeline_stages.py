@@ -160,6 +160,16 @@ def source_pending(channel: str | None = None) -> int | None:
     return active_collector(channel).pending()
 
 
+def gate_refused(stage: str, exc: Exception) -> None:
+    """当日账本那道闸拦住了这一步(登记不上,见 `fetch_rounds.open_round` / `note_begin`)。
+
+    调用方照抛(不能让后面的导出往 vault 落文章),但原因要先写进阶段卡片:`_end_run`
+    只改 pending/running 的卡片,不会盖掉这张 error。
+    """
+    _stage(stage, "error", str(exc))
+    _log(f"{'抓取' if stage == 'crawl' else '导出'}没有起跑:{exc}")
+
+
 def _run_crawl(crawl_filter: dict | None = None) -> None:
     """让采集器把远端内容拉到它本地。
 
@@ -208,8 +218,9 @@ def _run_export(crawl_filter: dict | str | None = None) -> None:
     from kb import fetch_rounds
 
     key, seg = round_key()
-    # 先落一张空回执:成果从「确定的空集」起步;一个来源都没选中时它就是最终结论。
-    fetch_rounds.note_new(key, ())
+    # 往 vault 落东西之前先报到(盘上留一行「这次运行还没交完」)。闸抛了要照抛:
+    # 留不下这一行还照样导,落下去的文章就可能永远不进账。
+    fetch_rounds.note_begin(key, seg)
     _per_channel("export", crawl_filter,
                  lambda collector, scope: fetch_rounds.note(key, collector.materialize))
     fetch_rounds.note_end(key, seg)

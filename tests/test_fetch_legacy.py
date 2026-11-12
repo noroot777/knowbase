@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""旧账本 `fetch_rounds.jsonl` 的导入:**建库那一刻搬一次,之后不再读它。**
+"""旧账本 `fetch_rounds.jsonl`(连同它的欠账凭证)的导入:**建库那一刻搬一次,之后
+不再读它。**
 
 升级那一下盘上正躺着追加式的旧账本,当天可能已经抓过几轮。搬过来之后那几轮的
 结论一个字都不许变:
@@ -11,6 +12,9 @@
   第二天恢复正常。坏掉的旧账本同样不许把抓取拦住。
 - 找不到轮次的行略过(它那一轮早就滚出了保留窗口),那不是读不懂。
 - 会物化而一个运行都没登记过的老轮次只能报下界:证明不了它交完了。
+- **账本那几行全部合法,也不是全部事实**:旧代码把「这几轮还有行没写进账本」另存在
+  `fetch_rounds.pending/` 里的凭证上(那个进程多半已经不在了)。凭证指着的那一轮只报
+  下界;指着账本里压根没有的轮次、凭证自己读不懂,都是读不全。
 
 断言落在 `today()` 的整份回答上。导入那天按真实日期记,所以要问「那一天答不答得
 出来」的用例都把此刻钉住(`self.clock`)。
@@ -289,6 +293,103 @@ class AnOldLedgerThatCannotBeReadInFullTests(_Base):
         self.reset()
         with self.clock(DAY):
             self.assertEqual(BOOK(0, 0, ''), fetch_rounds.today())
+
+
+class CertificatesTheOldCodeLeftBehindTests(_Base):
+    """**旧代码的欠账凭证也是那本账的一部分**:只搬 JSONL 的话,一轮「还有行没写进来」
+    的抓取在升级那一下变成确定的 N 条 —— 升级之前它明明报的是「至少」。"""
+
+    FIRST = (OPEN(seg='run-1'),
+             {'key': 'batch-a', 'items': [['rss:a', 'batch-a']]},
+             {'key': 'batch-a', 'seg': 'run-1', 'end': 1})
+    OWED = {'day': '2026-09-29', 'keys': ['batch-a']}
+
+    def _import(self, lines, *certs, at=DAY):
+        self.reset()
+        self.legacy(*lines)
+        if certs:
+            self.owed(*certs)
+        with self.clock(at):
+            return fetch_rounds.today()
+
+    def test_a_round_the_old_code_still_owed_lines_for_is_a_lower_bound(self):
+        """第一个运行的开轮、回执、结束行都在,第二个运行的登记行还攥在一个已经没了
+        的进程手里(它可能已经往 vault 落了文章):升级之后照旧是「至少 1 条」,换
+        一个进程读也是;后来再交什么结束行都解除不了。凭证文件原样留着。"""
+        self.assertEqual(BOOK(1, 1, '09:00', True), self._import(self.FIRST, self.OWED))
+        self.assertEqual(BOOK(1, 1, '09:00', True), self.restart_today(DAY))
+        fetch_rounds.note_end('batch-a', 'run-2')
+        self.assertEqual(BOOK(1, 1, '09:00', True), fetch_rounds.today(T(DAY)))
+        self.assertEqual(1, len(list((self.root / fetch_rounds.LEGACY_OWED).iterdir())))
+
+    def test_no_certificate_means_the_ledger_is_the_whole_story(self):
+        """**反过来钉一边**:没有那个目录、目录是空的、里面只有别的文件、凭证早过了
+        保留窗口(它指的那一轮早就不在了)—— 同一份旧账本照常给确定的数。"""
+        self.assertEqual(BOOK(1, 1, '09:00'), self._import(self.FIRST))
+        for name, put in (
+                ('空目录', lambda: self.owed()),
+                ('别的文件', lambda: (self.owed() / 'README.txt').write_text('不是凭证')),
+                ('过期', lambda: self.owed({'day': '2026-09-27', 'keys': ['batch-a', 'gone']}))):
+            with self.subTest(name):
+                self.reset()
+                self.legacy(*self.FIRST)
+                put()
+                with self.clock(DAY):
+                    self.assertEqual(BOOK(1, 1, '09:00'), fetch_rounds.today())
+
+    def test_owing_an_earlier_round_does_not_lower_the_latest_one(self):
+        """**反过来钉一边**:欠着行的是 09:00 那一轮,10:00 那一轮每一行都在 —— 面板
+        报的是最后那一轮,它照旧确定。昨天那一轮欠着同理(还在保留窗口里,照样认)。"""
+        later = (OPEN('batch-b', '2026-09-29 10:00', seg='run-1'),
+                 {'key': 'batch-b', 'items': [['rss:b', 'batch-b'], ['rss:c', 'batch-b']]},
+                 {'key': 'batch-b', 'seg': 'run-1', 'end': 1})
+        yesterday = (OPEN('batch-y', '2026-09-28 22:00', seg='run-1'),
+                     {'key': 'batch-y', 'seg': 'run-1', 'end': 1})
+        got = self._import(self.FIRST + later + yesterday, self.OWED,
+                           {'day': '2026-09-28', 'keys': ['batch-y']})
+        self.assertEqual(BOOK(2, 2, '10:00'), got)
+        self.assertEqual([('batch-a', 1), ('batch-b', 0), ('batch-y', 1)],
+                         self.rows('SELECT key, partial FROM rounds ORDER BY key'))
+
+    def test_a_certificate_for_a_round_the_ledger_never_saw_makes_the_day_unknown(self):
+        """凭证指着一轮账本里压根没有的抓取(它连开轮行都没写进去):今天确实又抓过
+        一次,而盘上最新的还是上一轮 —— 拿上一轮的数当答案就是把别人的成果说成这
+        一次的。导入那天「不可确认」,读得懂的那几轮照旧搬进来;第二天恢复正常。"""
+        self.assertIsNone(self._import(
+            self.FIRST, {'day': '2026-09-29', 'keys': ['batch-a', 'batch-never-landed']}))
+        self.assertIsNone(self.restart_today(DAY))
+        self.assertEqual([('batch-a', 1)], self.rows('SELECT key, partial FROM rounds'))
+        self.assertEqual(BOOK(0, 0, ''), fetch_rounds.today(T('2026-09-30 08:00')))
+        # 旧账本一行都没有、只剩一份凭证,同样不是「今天还没有抓取」
+        self.assertIsNone(self._import((), self.OWED))
+
+    def test_a_certificate_that_cannot_be_read_makes_the_day_unknown(self):
+        """读不懂的凭证不是「没有凭证」:半截、根不是对象、没有 `keys`、`keys` 不是
+        列表、日子缺了或者不是个日子(排不进保留窗口)、嵌套深到解析器自己炸掉,以及
+        那个目录压根列不出来(位置上是个普通文件)。**都不往外抛**,开轮照常登记。"""
+        folder = self.root / fetch_rounds.LEGACY_OWED
+        for name, bad in (('半截', '{"day": "2026-09-29", "ke'),
+                          ('不是对象', '["batch-a"]'),
+                          ('没有 keys', '{"day": "2026-09-29"}'),
+                          ('keys 不是列表', '{"day": "2026-09-29", "keys": "batch-a"}'),
+                          ('没有日子', '{"keys": ["batch-a"]}'),
+                          ('日子不是日子', '{"day": "0", "keys": ["batch-a"]}'),
+                          ('日子不是文本', '{"day": 20260929, "keys": ["batch-a"]}'),
+                          ('深嵌套', '[' * 1100 + ']' * 1100),
+                          ('目录是个文件', None)):
+            with self.subTest(name):
+                self.reset()
+                self.legacy(*self.FIRST)
+                if bad is None:
+                    folder.write_text('占住目录位置', encoding='utf-8')
+                else:
+                    self.owed(bad)
+                with self.clock(DAY):
+                    fetch_rounds.open_round('batch-b', seg='run-1')    # 头一次连库:不抛
+                    fetch_rounds.note_end('batch-b', 'run-1')
+                    self.assertIsNone(fetch_rounds.today())
+                self.assertEqual([('batch-a',), ('batch-b',)],
+                                 self.rows('SELECT key FROM rounds ORDER BY key'))
 
 
 class OpenLinesWithoutAStartTimeTests(_Base):

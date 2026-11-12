@@ -6,7 +6,7 @@
 运行一行,`items` 这一轮落下的每篇内容一行。硬约束在 `docs/decisions/daily.md`。
 
 - **一次抓取 = 一个业务批次**(`pipeline_batch.round_key`),不是一次管道运行:一轮日报、
-  一次勾了三个来源的同步都只开一轮。只跑导出的运行不开轮,它的回执不记。
+  一次勾了三个来源的同步都只开一轮。只跑导出的运行不开轮,没开过的轮次它的回执不记。
 - **成果只认生产者的回执**(`SourceCollector.materialize()` 的返回值),按**内容身份**
   去重,所以重放、两条通道各报一次都不多记。路径当不了身份:标题一改文件名就变。
 - **`added` = 这次同步之后日报能多拿到多少。** 其中这一轮新抓到的(`fresh`)、之前抓到
@@ -15,15 +15,18 @@
 - **三种回答分得开**:确定没有(`n=0`)、确定 N 条、不可确认(`None`,或者 `partial` =
   这个数只是下界)。「确定」要这一轮登记过的运行**全部**交了结束行(`note_end`):收到过
   回执不算,一个运行交完也不算。
-- **写不进去的那一笔不许变成一个看着确定的偏小值。** 会物化的运行登记不上就不往下抓
-  (`NoEvidence`);登记之后哪一笔没写上,这一轮只报下界。
+- **「不确定」只认盘上那一份,不认哪个进程的内存** —— 读的人多半在另一个进程里,或者
+  是重启之后的自己。所以登记写在事情发生之前:抓取之前先开轮(`open_round`),往 vault
+  落东西之前盘上先有一行「这次运行还没交完」(`open_round` / `note_begin`),**登记不上
+  就不往下走**(`NoEvidence`)。之后哪一笔没写上,这一轮只报下界:那一笔跟着这次运行的
+  结束行同一个事务落盘,进程在那之前没了,盘上留着的正是「还没交完」。
 - 轮次按**开工那天**归属、按起跑时刻排先后;时间一律 Asia/Shanghai。
 """
 from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -33,6 +36,9 @@ TZ = ZoneInfo('Asia/Shanghai')
 FILE_NAME = 'fetch_rounds.db'
 # 换成这张表之前的那本账。建库那一刻导入一次,之后不再读它。
 LEGACY_NAME = 'fetch_rounds.jsonl'
+# 旧代码的欠账凭证:哪个进程手里有行没写进那本账,就在这个目录里留一份
+# `{"day": 哪天写的, "keys": [轮次, …]}`。跟旧账本一起导入。
+LEGACY_OWED = 'fetch_rounds.pending'
 # 账本里留几天。只回答「今天」,但不能只留今天:23:59 开的那一轮 00:01 才物化完。
 _KEEP_DAYS = 2
 _BUSY_SECONDS = 5
@@ -54,6 +60,9 @@ _SCHEMA = (
 _OPEN = ('INSERT INTO rounds (key, day, at, t) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE'
          ' SET day=excluded.day, at=excluded.at, t=excluded.t WHERE excluded.t < rounds.t')
 _ENLIST = 'INSERT OR IGNORE INTO segs (key, seg) VALUES (?, ?)'
+# 这次运行要开始往 vault 落东西了:只记在开过的轮次上,交完过的也翻回「没交完」。
+_BEGIN = ('INSERT INTO segs (key, seg) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM rounds WHERE key=?)'
+          ' ON CONFLICT(key, seg) DO UPDATE SET ended=0')
 _END = ('INSERT INTO segs (key, seg, ended) VALUES (?, ?, 1)'
         ' ON CONFLICT(key, seg) DO UPDATE SET ended=1')
 # 同一篇报两次而只有一次带得出抓取身份时留非空那个:空串是「说不清」,不许顶掉知道的。
@@ -63,25 +72,30 @@ _PARTIAL = 'UPDATE rounds SET partial=1 WHERE key=?'
 # 这一天的账断过一次(坏库重建、旧账本读不全):那天抓过几次答不出来。
 _BLIND = "INSERT OR IGNORE INTO meta (name, value) VALUES ('blind:' || ?, '')"
 
-# 没写上的那几笔,下一次写(或者面板下一次读)时补:不物化的轮次没登记上的那一行,
-# 以及缺了一笔的轮次。**还欠着的时候 `today()` 一律答「不可确认」。**
+# 缺了一笔的轮次,下一次写(或者面板下一次读)时落成 `partial`。**还欠着的时候 `today()`
+# 一律答「不可确认」。** 它只是本进程里的提前量,别的进程靠的是盘上那一行「还没交完」
+# (见模块开头):缺的这一笔和那次运行的结束行在同一个事务里落盘。
 _owed_lock = threading.Lock()
-_late: dict[str, tuple] = {}
 _gaps: set[str] = set()
 
 
 class NoEvidence(RuntimeError):
-    """这一轮在账本上登记不上,所以没有往下抓(消息就是 `NO_EVIDENCE`)。
+    """这一步在账本上登记不上,所以没有往下走(消息是 `NO_EVIDENCE` / `NO_BEGIN`)。
 
-    单独一个类型,编排那一侧只把这一档的原因写进抓取卡片 —— 拿 `RuntimeError` 当判据会把
+    单独一个类型,编排那一侧只把这一档的原因写进阶段卡片 —— 拿 `RuntimeError` 当判据会把
     采集器自己抛的运行时错误也说成「抓取没有起跑」。
     """
 
 
+_LOOK_AT = '先看一眼磁盘空间，以及数据目录和里面那个 fetch_rounds.db 的权限'
 NO_EVIDENCE = (
-    '这一轮抓取在当日账本上登记不上，所以没有往下抓：登记不上的话这一轮新落的文章永远'
-    '不会进账，面板会笃定地报一个少记的数，而重导时它们已经不算新文件、补不回来。'
-    '先看一眼磁盘空间，以及数据目录和里面那个 fetch_rounds.db 的权限')
+    '这一轮抓取在当日账本上登记不上，所以没有往下抓：登记不上的话面板会把这一轮说成'
+    '没发生过，新落的文章也永远不会进账、报出来的是一个少记的数，而重导时它们已经不算'
+    '新文件、补不回来。' + _LOOK_AT)
+NO_BEGIN = (
+    '这次导出在当日账本上登记不上，所以没有往下导：登记不上的话这次新落的文章不会进账，'
+    '面板会笃定地报一个少记的数。抓到的内容还在采集器那边，账本恢复之后再同步一次就会'
+    '导出来。' + _LOOK_AT)
 
 
 # ---------- 回执上的两个身份、哪几棵树算成果 ----------
@@ -206,12 +220,10 @@ def _write(work=None) -> None:
     「结束行落了、它前面那几笔没落」这种前缀不存在。
     """
     with _owed_lock:
-        late, gaps = dict(_late), set(_gaps)
+        gaps = set(_gaps)
     conn = _connect()
     try:
         conn.execute('BEGIN IMMEDIATE')
-        for row in late.values():
-            conn.execute(_OPEN, row)
         for key in gaps:
             conn.execute(_PARTIAL, (key,))
         if work is not None:
@@ -220,15 +232,31 @@ def _write(work=None) -> None:
     finally:
         conn.close()
     with _owed_lock:
-        for key, row in late.items():
-            if _late.get(key) == row:
-                del _late[key]
         _gaps.difference_update(gaps)
 
 
 def _owing() -> bool:
     with _owed_lock:
-        return bool(_late or _gaps)
+        return bool(_gaps)
+
+
+def _register(work, at: datetime, refusal: str) -> None:
+    """登记那一类的写(开轮、报到「要开始落东西了」):写不成就抛 `NoEvidence(refusal)`,
+    一行都不留。
+
+    **库文件本身坏了(不是一个数据库、内容损坏)时挪开重建再登记**,并把今天记成答不
+    出来 —— 一份坏掉的展示账本不许把同步永久拦住。锁、磁盘满、权限不算坏库。
+    """
+    try:
+        try:
+            _write(work)
+        except sqlite3.DatabaseError as error:
+            if type(error) is not sqlite3.DatabaseError:
+                raise
+            _set_aside(at)
+            _write(work)
+    except (sqlite3.Error, OSError):
+        raise NoEvidence(refusal) from None
 
 
 def _set_aside(at: datetime) -> None:
@@ -253,23 +281,33 @@ def _broken_days() -> list[str]:
 
 
 def _import_legacy(conn: sqlite3.Connection) -> None:
-    """把 JSONL 那本旧账搬进来,只在建库那一刻做这一次。
+    """把旧账搬进来,只在建库那一刻做这一次:JSONL 那本账,连同它旁边那几份欠账凭证。
+
+    **读不全就把今天记成答不出来**:哪一样读不出来、有哪一处读不懂,今天抓过几次我们
+    就不知道。凭证排在账本后面读 —— 它说的是「这几轮还有行没写进账本」。
+    """
+    whole = _legacy_lines(conn)
+    whole = _legacy_owed(conn) and whole
+    if not whole:
+        conn.execute(_BLIND, (_day(_now()),))
+
+
+def _legacy_lines(conn: sqlite3.Connection) -> bool:
+    """JSONL 那本旧账的每一行;返回「读全了没有」。
 
     行的五种形状照旧认:开轮(带 `day`)、回执(`items`,或更老的 `paths`)、不可确认
-    (`partial`)、运行登记(`seg`)、运行交完(`seg` + `end`)。**读不全就把今天记成
-    答不出来**:文件读不出来、有行读不懂时,今天抓过几次我们不知道。找不到轮次的行
-    直接略过(它那一轮早就滚出了保留窗口)。会物化而一个运行都没登记过的老轮次只能
-    报下界。
+    (`partial`)、运行登记(`seg`)、运行交完(`seg` + `end`)。找不到轮次的行直接略过
+    (它那一轮早就滚出了保留窗口),那不是读不懂。会物化而一个运行都没登记过的老轮次
+    只能报下界。
     """
     from kb.pipeline_persist import _loads_json
 
     try:
         lines = (config.data_dir() / LEGACY_NAME).read_text(encoding='utf-8').splitlines()
     except FileNotFoundError:
-        return
+        return True
     except (OSError, UnicodeDecodeError):
-        conn.execute(_BLIND, (_day(_now()),))
-        return
+        return False
     torn, expects = False, set()
     for raw in filter(None, map(str.strip, lines)):
         obj = _loads_json(raw)
@@ -296,8 +334,46 @@ def _import_legacy(conn: sqlite3.Connection) -> None:
     for key in expects:
         if not conn.execute('SELECT 1 FROM segs WHERE key=?', (key,)).fetchone():
             conn.execute(_PARTIAL, (key,))
-    if torn:
-        conn.execute(_BLIND, (_day(_now()),))
+    return not torn
+
+
+def _legacy_owed(conn: sqlite3.Connection) -> bool:
+    """旧代码留下的欠账凭证;返回「读全了没有」。
+
+    一份凭证 = 某个进程手里有这几轮的行没写进旧账本(登记、回执、结束行都可能),而它
+    多半已经不在了。**账本里那几行可以全部合法,却不是全部事实**:认得出来的那一轮从此
+    只报下界;**账本里压根没有的轮次算读不全**(今天确实抓过一次而盘上没有它),读不懂
+    的凭证、列不出来的目录同档。过了保留窗口的凭证不看:它指的那一轮早就不在了。
+    """
+    from kb.pipeline_persist import _load_json
+
+    try:
+        certs = sorted(path for path in (config.data_dir() / LEGACY_OWED).iterdir()
+                       if path.name.endswith('.json'))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    floor = _day(_now() - timedelta(days=_KEEP_DAYS - 1))
+    whole = True
+    for path in certs:
+        obj = _load_json(path)
+        day, keys = (obj.get('day'), obj.get('keys')) if isinstance(obj, dict) else (None, None)
+        if not _is_day(day) or not isinstance(keys, list):
+            whole = False
+        elif day >= floor:
+            for key in filter(None, keys):
+                if conn.execute(_PARTIAL, (str(key),)).rowcount == 0:
+                    whole = False
+    return whole
+
+
+def _is_day(value) -> bool:
+    """是不是一个 `YYYY-MM-DD`(保留窗口按字符串比,形状不对的排不进去)。"""
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def _legacy_open(conn: sqlite3.Connection, key: str, obj: dict) -> None:
@@ -362,10 +438,10 @@ def open_round(key: str, now: datetime | None = None,
     0 条是确定的;会物化的运行把自己(`seg`,这次运行的 run id)登记成这一轮要等的人,
     交了结束行才算数 —— 不登记的话第一个运行交完就冒充了整批交完。
 
-    **会物化而登记不上就抛 `NoEvidence`,而且什么都不留下**(登记是一个事务):继续抓会
-    产生一批永远不进账的文章。不物化的运行不拦,那一行留着下次补。**库文件本身坏了
-    (不是一个数据库、内容损坏)时挪开重建再登记**,并把今天记成答不出来 —— 一份坏掉的
-    展示账本不许把抓取永久拦住。
+    **登记不上就抛 `NoEvidence`,而且什么都不留下**(登记是一个事务):会物化的继续抓会
+    产生一批永远不进账的文章;不物化的也一样拦 —— 放它过去的话「今天又抓了一次」只在
+    这个进程的内存里,换一个进程读就是确定的「没抓过」。库文件本身坏了不算登记不上
+    (见 `_register`)。
     """
     if not key:
         return
@@ -381,26 +457,54 @@ def open_round(key: str, now: datetime | None = None,
         for table in ('segs', 'items'):
             conn.execute(f'DELETE FROM {table} WHERE key NOT IN (SELECT key FROM rounds)')
 
+    _register(enter, at, NO_EVIDENCE)
+
+
+def note_begin(key: str, seg: str = '', now: datetime | None = None) -> None:
+    """这次运行(`seg`)要开始往 vault 落东西了:盘上先留一行「它还没交完」,`note_end`
+    才把它翻过来。
+
+    抓取阶段开过轮的运行这一行已经在了;这里补的是**没抓取就来导出的那种运行**(一批里
+    只勾了导出、抓取那一步被跳过):它不留这一行的话,前面的运行都交完了的那一轮在它
+    落文章的整段时间里照旧报「确定 N 条」,进程中途没了、或者哪一笔回执没写上,那个
+    偏小的数就永久确定下去。没开过的轮次什么都不记(它不是一次抓取)。
+
+    **留不下这一行就抛 `NoEvidence`,不往下导**(抓到的内容还在采集器那边,下次照样导得
+    出来)。写不成时再读一次盘上:这一轮确定没开过、或者这一行已经在了,都照常放行。
+    """
+    if not key:
+        return
+    key, mark = str(key), str(seg) or _SOLO
     try:
+        _register(lambda conn: conn.execute(_BEGIN, (key, mark, key)), _now(now), NO_BEGIN)
+    except NoEvidence:
+        if not _begun(key, mark):
+            raise
+
+
+def _begun(key: str, mark: str) -> bool:
+    """盘上已经用不着 `note_begin` 那一行了:这一轮确定没开过,或者这次运行「还没交完」
+    那一行已经在。读不出来是说不清,不算。"""
+    try:
+        conn = _connect()
         try:
-            _write(enter)
-        except sqlite3.DatabaseError as error:
-            if type(error) is not sqlite3.DatabaseError:    # 锁、磁盘满、权限:不是坏库
-                raise
-            _set_aside(at)
-            _write(enter)
+            row = conn.execute(
+                'SELECT (SELECT ended FROM segs WHERE segs.key = rounds.key AND seg = ?)'
+                ' FROM rounds WHERE key = ?', (mark, key)).fetchone()
+        finally:
+            conn.close()
     except (sqlite3.Error, OSError):
-        if materializes:
-            raise NoEvidence(NO_EVIDENCE) from None
-        with _owed_lock:
-            _late.setdefault(key, row)
+        return False
+    return row is None or row[0] == 0
 
 
 def _note(key: str, work) -> None:
     """往**开过的**那一轮上记一笔;没开过这一轮就什么都不记(它不是一次抓取)。
 
     按 `key` 找轮次,不按「今天」:23:59 开的轮次 00:01 才物化完。**不抛**:展示账本写
-    不上不该把这一轮抓取带红。写不上就记下「这一轮缺了一笔」,补写时它落成 `partial`。
+    不上不该把这一轮抓取带红。写不上就记下「这一轮缺了一笔」,补写时它落成 `partial`
+    —— 最晚跟这次运行的结束行同一个事务(`_write`),所以盘上不会出现「交完了」而缺的
+    那一笔没记上。
     """
     key = str(key)
 
@@ -475,7 +579,7 @@ def note_end(key: str, seg: str = '') -> None:
     """这次运行(`seg`)的物化明确走完了 —— 只有它能把一轮变成「确定的 N 条」,而且要
     登记过的运行全都交齐。
 
-    没登记过的运行交结束行时一并算登记(一批里只跑导出的那次运行没开过轮)。写在逐来源
+    没登记过的运行交结束行时一并算登记(没经过 `note_begin` 的调用方)。写在逐来源
     循环走完之后,不写在某个来源的回执里。
     """
     if key:

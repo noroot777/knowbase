@@ -87,8 +87,8 @@ class ABrokenBookIsSetAsideTests(_Base):
         self.assertIsNone(fetch_rounds.today(T('2026-09-29 23:00')))
 
     def test_a_fetch_only_round_rebuilds_it_too(self):
-        """不物化的运行碰上坏库也是挪开重建、当场登记上,不是欠着:欠着的话那一行
-        永远补不上(每一次补写都撞在同一个坏文件上),面板从此一直「不可确认」。"""
+        """不物化的运行碰上坏库也是挪开重建、当场登记上,不是被拦:拦的话只勾抓取
+        的同步从此一次都起不来(每一次登记都撞在同一个坏文件上)。"""
         self.break_book()
         fetch_rounds.open_round('batch-a', T(DAY), materializes=False)
         self.assertEqual(1, len(self.set_aside()))
@@ -101,24 +101,20 @@ class ABrokenBookIsSetAsideTests(_Base):
 
     def test_a_book_that_is_only_busy_is_not_set_aside(self):
         """另一个进程攥着写锁超过了等待上限(真的锁,不打桩):这是「登记不上」,
-        不是坏库。会物化的照拦、不物化的欠着,**账本一个文件都不许挪** —— 锁一放,
-        之前确认过的那一轮原样还在,被拒的那一次不在,欠着的那一轮补上。
+        不是坏库。会物化的、只勾了抓取的都拦,**账本一个文件都不许挪** —— 锁一放,
+        之前确认过的那一轮原样还在,被拒的那两次不在。
 
-        顺带钉住读不受写锁牵连:没有欠账时,面板照旧读得出那个确定的数。"""
+        顺带钉住读不受写锁牵连:面板照旧读得出那个确定的数。"""
         self._round('batch-a', DAY, 'a')
-        holder = sqlite3.connect(self.book())
-        self.addCleanup(holder.close)
-        holder.execute('BEGIN IMMEDIATE')
-        with patch.object(fetch_rounds, '_BUSY_SECONDS', 0.05):
+        with self.write_locked():
             with self.assertRaises(fetch_rounds.NoEvidence):
                 fetch_rounds.open_round('batch-b', T('2026-09-29 10:00'))
-            self.assertEqual(BOOK(1, 1, '09:00'), fetch_rounds.today(T(DAY)))
-            fetch_rounds.open_round('batch-c', T('2026-09-29 11:00'), materializes=False)
-            self.assertIsNone(fetch_rounds.today(T('2026-09-29 11:00')))
-        holder.rollback()
+            with self.assertRaises(fetch_rounds.NoEvidence):
+                fetch_rounds.open_round('batch-c', T('2026-09-29 11:00'), materializes=False)
+            self.assertEqual(BOOK(1, 1, '09:00'), fetch_rounds.today(T('2026-09-29 11:00')))
         self.assertEqual([], self.set_aside())
-        self.assertEqual(BOOK(2, 0, '11:00'), fetch_rounds.today(T('2026-09-29 11:00')))
-        self.assertEqual([('batch-a', 1), ('batch-c', 0)], self.rows(
+        self.assertEqual(BOOK(1, 1, '09:00'), fetch_rounds.today(T('2026-09-29 11:00')))
+        self.assertEqual([('batch-a', 1)], self.rows(
             'SELECT key, (SELECT count(*) FROM items WHERE items.key = rounds.key)'
             ' FROM rounds ORDER BY key'))
 

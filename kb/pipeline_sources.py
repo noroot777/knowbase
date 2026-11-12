@@ -7,8 +7,8 @@
   免得抢维护锁)。整轮收尾之前必须等所有来源跑完(`Lanes.join`):管道是单例,不许
   在还有一路写库时宣布空闲。
 - 归属按线程认(`pipeline_lanes`):每条来源线程进门时绑上自己的通道。
-- 账本的先后(`fetch_rounds`):开轮 → 空回执 → 各来源回执 → 所有来源走完才记
-  「交完了」。开轮在主线程上做,闸拦住时抛在空回执之前。
+- 账本的先后(`fetch_rounds`):登记(开轮,或者不抓取时报到「要开始导出了」)→ 各来源
+  回执 → 所有来源走完才记「交完了」。登记在主线程上做,登记不上这一轮不起跑。
 - 没跑的那一段也要建账,但不交覆盖范围(`_settle`):记成 `skipped` / `stopped`,旧
   欠账原样留着。一格都不建的话折账退回整步那张合并卡片,旧失败会被它结清。
 
@@ -25,7 +25,9 @@ from kb import pipeline_results as results
 from kb.collectors import FetchScope, active_collector
 from kb.pipeline_batch import round_key
 from kb.pipeline_segments import stage_segment
-from kb.pipeline_stages import _channel_label, _one_channel, _scope_label, crawl_channels
+from kb.pipeline_stages import (
+    _channel_label, _one_channel, _scope_label, crawl_channels, gate_refused,
+)
 from kb.pipeline_state import _log, _stage, _state
 
 SKIPPED = "本次跳过"
@@ -111,22 +113,23 @@ def _one_source(scope: dict, collector, steps: list[str], filters: dict, run: "L
 
 
 def _open(steps: list[str], key: str, seg: str) -> None:
-    """账本上开这一轮:开轮(要抓取时)在前,空回执(要导出时)其次。"""
+    """账本上给这一轮登记:要抓取就开轮(后面还导出的话,「这次运行还没交完」那一行
+    同一笔留下);不抓取只导出就报到「要开始导出了」。登记不上照抛,原因先写进它那张
+    卡片(`gate_refused`)。"""
     from kb import fetch_rounds
 
-    if "crawl" in steps:
-        planned = _state.get("planned_stages")
-        try:
+    step = "crawl" if "crawl" in steps else "export"
+    try:
+        if step == "crawl":
+            planned = _state.get("planned_stages")
             fetch_rounds.open_round(
                 key, seg=seg,
                 materializes="export" in planned if isinstance(planned, list) else True)
-        except fetch_rounds.NoEvidence as exc:
-            # 原因先写进卡片再抛(理由同 `pipeline._run_pipeline` 单来源那一支)。
-            _stage("crawl", "error", str(exc))
-            _log(f"抓取没有起跑:{exc}")
-            raise
-    if "export" in steps:
-        fetch_rounds.note_new(key, ())
+        elif step in steps:
+            fetch_rounds.note_begin(key, seg)
+    except fetch_rounds.NoEvidence as exc:
+        gate_refused(step, exc)
+        raise
 
 
 class Lanes:

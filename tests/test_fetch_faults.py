@@ -1,22 +1,24 @@
 # -*- coding: utf-8 -*-
 """账本写不上、进程硬退出、几条线程一起写:**哪一种都不许变出一个看着确定的偏小值。**
 
-账本的每个动作是一笔事务,要么整笔提交、要么一行不留。在这之上故障分三档,各有
+账本的每个动作是一笔事务,要么整笔提交、要么一行不留。在这之上故障分两档,各有
 各的说法:
 
-- **会物化的运行登记不上 → 不往下抓**(`NoEvidence`),而且这次尝试盘上、内存里都
-  不留痕:继续抓会产生一批永远不进账的文章(重导时它们已经不算新文件);留痕的话
-  故障修好后光读一次页面,那次没起跑的尝试就成了「今天第 1 次抓取」。
-- **不物化的运行登记不上 → 不拦**(它一篇都落不进 vault),那一行先欠着,下一次写
-  或者面板下一次读时补上;欠着期间只答「不可确认」。
+- **登记不上 → 不往下抓**(`NoEvidence`),而且这次尝试盘上、内存里都不留痕。会物化
+  的继续抓会产生一批永远不进账的文章(重导时它们已经不算新文件);**只勾了抓取的也
+  一样拦** —— 放它过去的话「今天又抓了一次」只在这个进程的内存里,换一个进程读就是
+  确定的「没抓过」。留痕的话故障修好后光读一次页面,那次没起跑的尝试就成了「今天第
+  1 次抓取」。
 - **登记之后哪一笔没写上 → 不抛**(展示账本不该把抓取带红),这一轮从此只报下界,
-  后来的结束行解除不了。欠着那一笔期间同样只答「不可确认」。
+  后来的结束行解除不了。欠着那一笔期间只答「不可确认」。
 
-进程在交结束行之前没了,那次运行登记过而没结束,同样只是下界。
+进程在交结束行之前没了,那次运行登记过而没结束,同样只是下界。**「不确定」只认盘上
+那一份**:每一档都要问一遍「另一个进程读出来是什么」。
 
 判据一律落在面板上那个数(`today()` 的整份回答),以及「采集器到底跑没跑」。**每一档
 都反过来钉一边**:该拦的拦住,不该拦的照旧放行;该降级的降级,不相干的轮次不受牵连。
-库文件本身坏了在 tests/test_fetch_broken.py,账本本体在 tests/test_fetch_rounds.py。
+库文件本身坏了在 tests/test_fetch_broken.py,账本本体在 tests/test_fetch_rounds.py,
+没抓取就来导出的那种运行在 tests/test_fetch_begin.py。
 """
 import sqlite3
 import threading
@@ -81,7 +83,7 @@ def _crawl(batch, run_id, producer, planned=('crawl', 'export')):
 
 
 class ARefusedStartLeavesNoTraceTests(_Base):
-    """**会物化的运行登记不上:采集器一次都不许跑,这次尝试一行都不许留下。**"""
+    """**登记不上:采集器一次都不许跑,这次尝试一行都不许留下。**"""
 
     def _first_run(self):
         fetch_rounds.open_round('batch-a', T(DAY), seg='run-1')
@@ -94,52 +96,59 @@ class ARefusedStartLeavesNoTraceTests(_Base):
         的尝试不许变成当天的一次抓取(服务常驻,内存里留着什么就会被补写成什么)。
 
         留痕的后果:面板写「第 1 次抓取 · 至少 0 条」,而采集器一个请求都没发;
-        随后真正第一次同步完成,它又变成「第 2 次」。"""
-        producer = Mock(name='rss')
-        with self.clock(DAY):
-            with self.ledger_down() as down:
-                with self.assertRaises(fetch_rounds.NoEvidence) as refused:
-                    _crawl('batch-refused', 'run-1', producer)
-                self.assertIsNone(fetch_rounds.today())      # 故障还在:答不出来
-            down.assert_called()
-            self.assertIn('没有往下抓', str(refused.exception))
-            self.assertEqual(0, producer.fetch.call_count)
-            self.assertEqual(BOOK(0, 0, ''), fetch_rounds.today())   # 修好了,只读一次
-            self.assertEqual([], self.rows('SELECT key FROM rounds'))
-            self.assertEqual(BOOK(0, 0, ''), self.restart_today(DAY))
-            # 真正的第一次抓取才是「第 1 次」
-            _crawl('batch-real', 'run-2', producer)
-            fetch_rounds.note_new('batch-real', ())
-            fetch_rounds.note_end('batch-real', 'run-2')
-            self.assertEqual(1, producer.fetch.call_count)
-            self.assertEqual(BOOK(1, 0, '09:00'), fetch_rounds.today())
+        随后真正第一次同步完成,它又变成「第 2 次」。
+
+        **只勾了抓取的那种运行同样拦**:它一篇都落不进 vault,可是放它过去的话「今天
+        抓过一次」这件事盘上没有,另一个进程读出来是确定的「今天还没有抓取」。"""
+        for planned in (('crawl', 'export'), ('crawl',)):
+            with self.subTest(planned=planned):
+                self.reset()
+                producer = Mock(name='rss')
+                with self.clock(DAY):
+                    with self.ledger_down() as down:
+                        with self.assertRaises(fetch_rounds.NoEvidence) as refused:
+                            _crawl('batch-refused', 'run-1', producer, planned=planned)
+                        self.assertIsNone(fetch_rounds.today())      # 故障还在:答不出来
+                    down.assert_called()
+                    self.assertIn('没有往下抓', str(refused.exception))
+                    self.assertEqual(0, producer.fetch.call_count)
+                    # 修好了,只读一次:哪个进程读都是「今天还没有抓取」,而这句话是真的
+                    self.assertEqual(BOOK(0, 0, ''), fetch_rounds.today())
+                    self.assertEqual([], self.rows('SELECT key FROM rounds'))
+                    self.assertEqual(BOOK(0, 0, ''), self.restart_today(DAY))
+                    # 真正的第一次抓取才是「第 1 次」
+                    _crawl('batch-real', 'run-2', producer, planned=planned)
+                    fetch_rounds.note_end('batch-real', 'run-2')
+                    self.assertEqual(1, producer.fetch.call_count)
+                    self.assertEqual(BOOK(1, 0, '09:00'), fetch_rounds.today())
+                    self.assertEqual(BOOK(1, 0, '09:00'), self.restart_today(DAY))
 
     def test_a_refused_run_does_not_lower_the_round_it_belongs_to(self):
-        """同一个业务身份底下第二个运行被拒:它不许留下一个永远不交结束行的登记,
-        把第一个运行交完的那个确定数永久压成「至少」—— 它压根没抓。"""
+        """同一个业务身份底下第二个运行被拒(会物化的、只勾了抓取的各一次):它不许
+        留下一个永远不交结束行的登记,把第一个运行交完的那个确定数永久压成「至少」
+        —— 它压根没抓。"""
         self._first_run()
         producer = Mock(name='rss')
-        with self.clock(DAY), self.ledger_down(), \
-                self.assertRaises(fetch_rounds.NoEvidence):
-            _crawl('batch-a', 'run-2', producer)
+        for planned in (('crawl', 'export'), ('crawl',)):
+            with self.clock(DAY), self.ledger_down(), \
+                    self.assertRaises(fetch_rounds.NoEvidence):
+                _crawl('batch-a', 'run-2', producer, planned=planned)
         self.assertEqual(0, producer.fetch.call_count)
         self.assertEqual(BOOK(1, 1, '09:00'), fetch_rounds.today(T(DAY)))
         self.assertEqual(BOOK(1, 1, '09:00'), self.restart_today(DAY))
         self.assertEqual([('run-1', 1)], self.rows('SELECT seg, ended FROM segs'))
 
     def test_a_refusal_keeps_what_earlier_writes_still_owe(self):
-        """**反过来钉一边**:拒绝只撤自己这一次尝试。之前丢过一笔的轮次、还没登记
-        上的不物化轮次,它们欠着的东西一个都不许顺手清掉 —— 清掉就是把一个真缺口
-        说成确定值。"""
+        """**反过来钉一边**:拒绝只撤自己这一次尝试。之前丢过一笔的轮次欠着的东西
+        不许顺手清掉 —— 清掉就是把一个真缺口说成确定值。"""
         self._first_run()
         with self.ledger_down():
             fetch_rounds.note_new('batch-a', self.caught('batch-a', 'source/rss/b.md'))
-            fetch_rounds.open_round('fetch-only', T('2026-09-29 08:00'),
-                                    materializes=False)
-            with self.assertRaises(fetch_rounds.NoEvidence):
-                fetch_rounds.open_round('batch-a', T(DAY), seg='run-2')
-        # 08:00 那一轮补登记上了(今天两轮);09:00 那一轮丢过一笔,只是下界
-        self.assertEqual(BOOK(2, 1, '09:00', True), fetch_rounds.today(T(DAY)))
+            for more in ({'seg': 'run-2'}, {'materializes': False}):
+                with self.assertRaises(fetch_rounds.NoEvidence):
+                    fetch_rounds.open_round('batch-a', T(DAY), **more)
+        # 09:00 那一轮丢过一笔,只是下界;被拒的那两次没有多出一轮
+        self.assertEqual(BOOK(1, 1, '09:00', True), fetch_rounds.today(T(DAY)))
 
     def test_a_registration_that_failed_half_way_leaves_no_round(self):
         """登记是**一笔**事务:开轮那一句成了、登记运行那一句没成,盘上一行都不留。
@@ -174,18 +183,8 @@ class ARefusedStartLeavesNoTraceTests(_Base):
 
     def _pipeline(self, stages, batch='batch-a'):
         """起跑到收尾都走真的 `_run_pipeline`,返回 `(异常, crawl 卡片, 日志)`。"""
-        with patch.dict(ps._state, {
-                'run_id': 'run-1', 'batch': batch, 'running': True, 'log': [],
-                'planned_stages': list(stages), 'stop_requested': False,
-                'current_stage': '', 'finished_at': '', 'seq_gen': 1,
-                'stages': {name: {'status': 'pending', 'detail': ''}
-                           for name in ps.STAGES}}):
-            try:
-                pipeline._run_pipeline(list(stages), {'channel': 'rss'})
-                raised = None
-            except Exception as exc:                     # noqa: BLE001 - 就是在取它
-                raised = exc
-            return raised, dict(ps._state['stages']['crawl']), '\n'.join(ps._state['log'])
+        raised, cards, log = self.run_pipeline(stages, batch)
+        return raised, cards['crawl'], log
 
     def test_the_refusal_is_written_on_the_stage_card_and_nothing_is_exported(self):
         """拦住的那句话要出现在抓取那张卡片上(这道闸的代价全押在「误报看得见」),
@@ -220,54 +219,57 @@ class ARefusedStartLeavesNoTraceTests(_Base):
         self.assertIn('流程中断', card['detail'])        # 收尾补的那句通用说法
 
 
-class AFetchOnlyRoundIsOwedNotRefusedTests(_Base):
-    """**不物化的运行登记不上:不拦,那一行先欠着,欠着期间只答「不可确认」。**"""
+class AFetchOnlyRoundInAnotherProcessTests(_Base):
+    """**只勾了抓取的运行、账本真被别的连接锁着:另一个进程里它也不许往下抓。**
 
-    def test_it_is_not_refused_and_the_next_read_registers_it(self):
-        """账本连不上时只勾了抓取的运行照旧往下跑(它没有会被少记的成果);面板
-        这期间说「不可确认」,账本一好,下一次读自己把那一行补上 —— 不必等下一次
-        抓取。补上之后另一个进程读出来也是这一轮。"""
-        producer = Mock(name='rss')
-        with self.clock(DAY):
-            with self.ledger_down() as down:
-                _crawl('batch-a', 'run-1', producer, planned=('crawl',))
-                self.assertIsNone(fetch_rounds.today())
-            down.assert_called()
-            self.assertEqual(1, producer.fetch.call_count)   # 没被拦
-            self.assertEqual([], self.rows('SELECT key FROM rounds'))
-            self.assertEqual(BOOK(1, 0, '09:00'), fetch_rounds.today())
+    这一档的事故形态要两个进程才摆得出来:登记不上的那个进程把「欠着一轮」记在自己
+    的内存里照常抓完、退出,锁一放,任何一个进程读到的都是确定的「今天还没有抓取」。
+    """
+
+    _FETCH_ONLY = '''
+from unittest.mock import Mock, patch
+from kb import pipeline_stages
+from kb import pipeline_state as ps
+ps._state.update({'running': True, 'batch': 'fetch-only', 'run_id': 'run-1',
+                  'planned_stages': ['crawl'], 'stop_requested': False,
+                  'log': [], 'stages': {s: {'status': '', 'detail': ''}
+                                        for s in ps.STAGES}})
+fetch_rounds._BUSY_SECONDS = 0.05
+
+
+class Producer:
+    name = label = 'rss'
+
+    def fetch(self, scope):
+        (root / 'fetched.flag').write_text('采集器跑了', encoding='utf-8')
+
+
+with patch.object(pipeline_stages, 'crawl_channels',
+                  Mock(return_value=[{'channel': 'rss', 'accounts': []}])), \\
+        patch.object(pipeline_stages, 'active_collector', Mock(return_value=Producer())):
+    try:
+        pipeline_stages._run_crawl()
+    except fetch_rounds.NoEvidence:
+        os._exit(7)
+os._exit(0)
+'''
+
+    def test_what_another_process_reads_afterwards_is_true(self):
+        """锁着的时候那个进程被拦住(采集器没跑);锁放开之后,另一个进程读到「今天
+        还没有抓取」—— **而这句话是真的**。两头都要:只验「读到 0 次」的话,放它抓完
+        再读也是 0 次。"""
+        fetch_rounds.today(T(DAY))                       # 先把库建出来
+        with self.write_locked():
+            self.elsewhere(self._FETCH_ONLY, expect=7, clock=DAY)
+        self.assertFalse((self.root / 'fetched.flag').exists(), '登记不上还是抓了')
+        self.assertEqual(BOOK(0, 0, ''), self.restart_today(DAY))
+
+    def test_without_the_lock_it_fetches_and_every_process_sees_the_round(self):
+        """**反过来钉一边**:账本好着的时候同一段脚本照常抓,这一轮谁读都在。"""
+        self.elsewhere(self._FETCH_ONLY, clock=DAY)
+        self.assertTrue((self.root / 'fetched.flag').exists())
         self.assertEqual(BOOK(1, 0, '09:00'), self.restart_today(DAY))
-
-    def test_while_it_is_owed_the_answer_is_not_the_previous_rounds_count(self):
-        """今天确实又抓过一次,而盘上最新的还是上一次那一轮:拿上一轮的数当答案,
-        就是把上一次的成果说成这一次的。所以这一档只能答「不可确认」。"""
-        fetch_rounds.open_round('batch-a', T(DAY))
-        fetch_rounds.note_new('batch-a', self.caught('batch-a', 'source/rss/a.md'))
-        fetch_rounds.note_end('batch-a')
-        later = T('2026-09-29 14:00')
-        with self.ledger_down():
-            fetch_rounds.open_round('batch-b', later, materializes=False)
-            self.assertIsNone(fetch_rounds.today(later))
-        self.assertEqual(BOOK(2, 0, '14:00'), fetch_rounds.today(later))
-
-    def test_the_next_write_registers_it_under_its_own_start_time(self):
-        """欠着的那一行由下一次**写**补上(哪一轮的写都行),而且按它**自己的**
-        起跑时刻归位:补登记落库比 12:00 那一轮晚,它仍然是 11:00 开的那一轮。"""
-        with self.ledger_down():
-            fetch_rounds.open_round('fetch-only', T('2026-09-29 11:00'),
-                                    materializes=False)
-        self.elsewhere('''
-fetch_rounds.open_round('later-round', T('2026-09-29 12:00'), seg='run')
-one = 'source/rss/later.md'
-fetch_rounds.note_new('later-round', [Fetched('rss:' + one, 'later-round', one)])
-fetch_rounds.note_end('later-round', 'run')
-''', clock='2026-09-29 12:00')
-        fetch_rounds.note_new('later-round', ())         # 本进程的下一次写
-        self.forget()                                    # 这之后进程没了也不要紧
-        self.assertEqual(BOOK(2, 1, '12:00'),
-                         fetch_rounds.today(T('2026-09-29 13:00')))
-        self.assertEqual([('2026-09-29 11:00',)], self.rows(
-            "SELECT at FROM rounds WHERE key='fetch-only'"))
+        self.assertEqual(BOOK(1, 0, '09:00'), fetch_rounds.today(T(DAY)))
 
 
 class AWriteThatDidNotLandIsALowerBoundTests(_Base):
@@ -486,12 +488,13 @@ class TwoThingsAtOnceTests(_Base):
         self.assertEqual(([], []), (refused, unknown),
                          '头一次建库时并发的连接被当成「登记不上 / 读不出来」了')
 
-    def test_a_round_owed_during_a_read_is_not_answered_as_no_fetch_yet(self):
-        """面板那一跳开始时谁都不欠,读到一半管道线程有一轮不物化的抓取没登记上。
-
-        欠着期间只许答「不可确认」—— 当天已经有轮次时这一跳确实这么答(收尾那一道
-        「还欠不欠」),而当天一轮都还没有时它提前返回了确定的「今天还没有抓取」。
-        交错是摆出来的。"""
+    def test_a_write_lost_during_a_read_is_not_answered_as_certain(self):
+        """面板那一跳开始时谁都不欠,读到一半管道线程丢了一笔(交完之后迟到的回执
+        没写上)。那一笔还没落成下界,盘上那一轮看着是确定的 0 条 —— 这一跳只许答
+        「不可确认」(收尾那一道「还欠不欠」)。交错是摆出来的。"""
+        fetch_rounds.open_round('batch-a', T(DAY), seg='run-1')
+        fetch_rounds.note_end('batch-a', 'run-1')
+        self.assertEqual(BOOK(1, 0, '09:00'), fetch_rounds.today(T(DAY)))
         entered, release, seen = threading.Event(), threading.Event(), []
         real = fetch_rounds._connect
 
@@ -509,11 +512,11 @@ class TwoThingsAtOnceTests(_Base):
                 name='panel', target=lambda: seen.append(fetch_rounds.today(T(DAY))))
             panel.start()
             self.assertTrue(entered.wait(10))
-            fetch_rounds.open_round('batch-a', T(DAY), materializes=False)   # 欠着
+            fetch_rounds.note_new('batch-a', self.caught('batch-a', 'source/rss/a.md'))
             release.set()
             panel.join(10)
-        self.assertEqual(BOOK(1, 0, '09:00'), fetch_rounds.today(T(DAY)))   # 前提:真欠过
         self.assertEqual([None], seen)
+        self.assertEqual(BOOK(1, 0, '09:00', True), fetch_rounds.today(T(DAY)))
 
 
 if __name__ == '__main__':

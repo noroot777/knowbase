@@ -2,22 +2,25 @@
 """抓取账本那一族用例共用的夹具:临时数据目录 + 临时 vault + 一个假采集器。
 
 `_Base` 用 `config.sandbox` 把数据目录、vault 和来源清单全指到临时目录,并且每条
-用例前后都把模块级的那两份内存状态收干净(`_late` 没登记上的不物化轮次、`_gaps`
-缺过一笔的轮次)—— 不收的话一条写失败用例会把后面每一条都拖成「不可确认」。
-**只 `.clear()`,不换成新对象**:模块里别处攥着的就是这两个对象本身。
+用例前后都把模块级的那份内存状态收干净(`_gaps` 缺过一笔的轮次)—— 不收的话一条
+写失败用例会把后面每一条都拖成「不可确认」。**只 `.clear()`,不换成新对象**:模块里
+别处攥着的就是这个对象本身。
 
 它还带着故障模型要用的几样小工具:直接读库核对(`rows`)、让账本这一刻连不上
-(`ledger_down`)、把库文件写坏(`break_book`)、摆一份旧账本(`legacy`)、把「此刻」
-钉在某一天(`clock`)、模拟进程没了(`forget`),以及**另一个真进程**里做动作 / 读答案
-(`elsewhere` / `restart_today`)。
+(`ledger_down`)、让别的连接真的攥住写锁(`write_locked`)、把库文件写坏
+(`break_book`)、摆一份旧账本和它的欠账凭证(`legacy` / `owed`)、把「此刻」钉在某一天
+(`clock`)、模拟进程没了(`forget`)、真走 `_run_pipeline`(`run_pipeline`),以及**另一个
+真进程**里做动作 / 读答案(`elsewhere` / `restart_today`)。
 
 消费方:tests/test_fetch_rounds.py(账本本体)、tests/test_fetch_faults.py(写不上、
-硬退出、并发)、tests/test_fetch_broken.py(库文件坏了)、tests/test_fetch_legacy.py
+硬退出、并发)、tests/test_fetch_begin.py(往 vault 落东西之前的那次报到)、
+tests/test_fetch_broken.py(库文件坏了)、tests/test_fetch_legacy.py
 (旧账本导入)、tests/test_fetch_receipt.py(回执是谁交的)、
 tests/test_fetch_identity.py(回执里那一条属于哪一次抓取),以及
 tests/test_fetch_open_issues.py(还没拍板的那几条)。
 """
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -131,13 +134,24 @@ class _Base(unittest.TestCase):
     def reset(self):
         """同一条用例里换一局:账本、旧账本、内存里欠着的全部清掉。"""
         for path in self.root.glob('fetch_rounds.*'):
-            path.unlink()
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
         self.forget()
 
     def forget(self):
-        """进程没了:内存里欠着的那两份随它消失,盘上留下什么就是什么。"""
-        fetch_rounds._late.clear()
+        """进程没了:内存里欠着的那一份随它消失,盘上留下什么就是什么。"""
         fetch_rounds._gaps.clear()
+
+    @contextmanager
+    def write_locked(self):
+        """别的连接**真的**攥着写锁、超过了等待上限(不打桩):写不进去,读照旧读得到。"""
+        holder = sqlite3.connect(self.book())
+        holder.execute('BEGIN IMMEDIATE')
+        try:
+            with patch.object(fetch_rounds, '_BUSY_SECONDS', 0.05):
+                yield
+        finally:
+            holder.rollback()
+            holder.close()
 
     @contextmanager
     def ledger_down(self):
@@ -167,6 +181,34 @@ class _Base(unittest.TestCase):
         (self.root / fetch_rounds.LEGACY_NAME).write_text(''.join(
             (one if isinstance(one, str) else json.dumps(one, ensure_ascii=False)) + '\n'
             for one in lines), encoding='utf-8')
+
+    def owed(self, *certs):
+        """摆几份旧代码留下的欠账凭证:字典按 JSON 写,字符串原样当文件内容。"""
+        folder = self.root / fetch_rounds.LEGACY_OWED
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, one in enumerate(certs, 1):
+            (folder / f'4711-0a1b2c3d-{i}.json').write_text(
+                one if isinstance(one, str) else json.dumps(one, ensure_ascii=False),
+                encoding='utf-8')
+        return folder
+
+    def run_pipeline(self, stages, batch='batch-a', run_id='run-1'):
+        """起跑到收尾都走真的 `_run_pipeline`,返回 `(异常, 各阶段卡片, 日志)`。"""
+        from kb import pipeline
+        from kb import pipeline_state as ps
+
+        with patch.dict(ps._state, {
+                'run_id': run_id, 'batch': batch, 'running': True, 'log': [],
+                'planned_stages': list(stages), 'stop_requested': False,
+                'current_stage': '', 'finished_at': '', 'seq_gen': 1,
+                'stages': {name: {'status': 'pending', 'detail': ''}
+                           for name in ps.STAGES}}):
+            try:
+                pipeline._run_pipeline(list(stages), {'channel': 'rss'})
+                raised = None
+            except Exception as exc:                     # noqa: BLE001 - 就是在取它
+                raised = exc
+            return raised, dict(ps._state['stages']), '\n'.join(ps._state['log'])
 
     @contextmanager
     def clock(self, text):
