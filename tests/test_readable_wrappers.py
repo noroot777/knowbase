@@ -18,7 +18,7 @@
 - `StatedBodyTests`:`_NOISE` 里每一个布局类的词拿来给 `<article>` 的祖先起名,文章都读得出,
   旁边那段没有标记的文字比它长还是短都一样。词表是从 `_NOISE` 现算的,往里加词自动进来。
 
-第二遍放行谁、不放行谁(同一篇文章排成几块、文章旁边的热门文章和侧栏)在
+文章里面的块留不留、第二遍放行谁(同一篇文章排成几块、文章旁边的热门文章和侧栏)在
 `tests/test_readable_scope.py`。
 """
 import sys
@@ -230,9 +230,12 @@ class NonEmptyIsNotProofTests(unittest.TestCase):
                         for n in range(240))
         notice = paragraphs(INTRO[:460])
         html = (f'<html><body><div hidden="" id="S:1">{paragraphs(PROSE) * 3}</div>'
-                f'<div class="sidebar-layout">{links}</div><div>{notice}</div></body></html>')
-        # 前提:第一遍选中的只有藏着的那块;剔掉藏着的再读,读到的是那段告示(否则这条什么都没验)。
-        self.assertNotIn('Note 3', readable._extract(html, lenient=False)[0])
+                f'<div class="sidebar-layout">{links}<div>{notice}</div></div></body></html>')
+        # 前提:第一遍选中的只有藏着的那块、而且要复核;剔掉藏着的再读,读到的是那段告示
+        # (否则这条什么都没验)。
+        first = readable._extract(html, lenient=False)
+        self.assertTrue(first.wrapped)
+        self.assertNotIn('Note 3', first.text)
         self.assertIn('Note 3', readable._extract(html, lenient=True, hidden=False)[0])
         text = readable.extract(html)
         self.assertIn('Sentence number 7', text)

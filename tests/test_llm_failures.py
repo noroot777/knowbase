@@ -102,6 +102,9 @@ NOT_THE_CONTENT = [
     # 代码写的是内容审核,指名的字段却不是装内容的那一个:算参数的事。
     ("内容代码指着别的字段", {"message": "?", "code": "content_filter",
                     "param": "max_completion_tokens"}),
+    # 名字只是开头几个字母跟装内容的字段一样:它们是参数。
+    *((f"内容代码指着 {param}", {"message": "?", "code": "invalid_prompt", "param": param})
+      for param in ("prompt_cache_key", "input_format", "messages_limit", "inputs")),
     # 字段形状不对的回包:读不懂,不算指名内容,更不许让归类自己抛错。
     ("代码是个对象", {"message": "?", "code": {"nested": "content_filter"}}),
     ("代码是个列表", {"message": "?", "code": ["content_filter"]}),
@@ -119,6 +122,10 @@ THE_CONTENT = [
                             "param": "messages[0].content"}),
     ("提示被标记", {"message": "Invalid prompt: flagged as potentially violating our usage "
                           "policy", "code": "invalid_prompt"}),
+    ("内容过滤,指着 input 里的一项", {"message": "The input was filtered.", "code": "content_filter",
+                           "param": "input[0].content"}),
+    ("内容过滤,指着 prompt 下面的字段", {"message": "The prompt was filtered.", "code": "content_filter",
+                              "param": "prompt.text"}),
 ]
 
 # 压根没有回包体可读、或者 HTTP 自己已经表了态的失败。

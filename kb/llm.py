@@ -20,6 +20,7 @@ import copy
 import contextvars
 import json
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Iterator
@@ -95,8 +96,10 @@ class Unavailable(CallFailed):
 #: 多长是调用方切的块加上这里定的输出预算,同一个模型下每一份内容都会撞上同一堵墙。
 _CONTENT_CODES = frozenset({"content_filter", "content_policy_violation", "invalid_prompt"})
 #: 报错指名了请求里的哪个字段时,只有这几个装的是内容(Chat 的 `messages`、Responses 的
-#: `input`、Azure 报的 `prompt`);指的是别的字段,代码写得再像也是参数的事。
-_CONTENT_PARAMS = ("messages", "input", "prompt")
+#: `input`、Azure 报的 `prompt`);指的是别的字段,代码写得再像也是参数的事。认的是**字段
+#: 路径**:就是它本身,或者后面接着 `.` / `[` 往下走(`messages[0].content`)。只看开头几个
+#: 字母的话,`prompt_cache_key`、`input_format` 这些参数会被当成内容。
+_CONTENT_PARAMS = re.compile(r"(?:messages|input|prompt)(?:[.\[]|$)")
 #: 状态码不是 2xx 时,只有这两个和「按内容拒了」对得上;别的(限流、鉴权、5xx)是 HTTP 自己
 #: 表了态,回包体里顺手带的代码不许把它翻过来。
 _REJECTED = frozenset({400, 422})
@@ -138,7 +141,7 @@ def _blames_content(error: Exception) -> bool:
     names, params = _said(error)
     if not names & _CONTENT_CODES:
         return False
-    return all(isinstance(param, str) and param.startswith(_CONTENT_PARAMS) for param in params)
+    return all(isinstance(param, str) and _CONTENT_PARAMS.match(param) for param in params)
 
 
 def _failure(label: str, error: Exception) -> CallFailed:

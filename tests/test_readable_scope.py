@@ -1,6 +1,6 @@
-"""第二遍放行谁:看的是它跟页面明说的那篇文章的关系,不是布局容器之间谁大谁小。
+"""名字像外围的容器去留看什么:看它跟页面明说的那篇文章的关系,名字排在后面。
 
-被测的是 `readable.extract`(`_admit` / `_subject` 和两遍结果怎么取舍)。要守住的一件事:
+被测的是 `readable.extract`(`_strip` / `_subject` 和两遍结果怎么取舍)。要守住的一件事:
 **页面圈出来的那篇文章,不许因为版式把它排成了几块、给其中几块起了布局类的名字,就悄悄
 少掉一截。** 少一截比读不出来更坏 —— 读不出来会留着原来那份壳,少一截是一份看起来成功的
 残文。
@@ -9,14 +9,14 @@
 - `EveryPartOfOneArticleTests`:一篇文章切成几段,任意几段套上布局名字的容器(并排、嵌套、
   名字随便换),读出来的都得是全部几段。提取器只要有一处在布局容器之间二选一,这里就红。
 - `NamingChangesNothingTests`:同一件事换个问法 —— 文章里的一块叫不叫布局名字,读到的是同一份。
-  文章旁边没人圈的字多长多短、第一遍先读到了什么,都不许让这一块没人认领。
+  这一块多短、话跟前文重复多少、文章旁边没人圈的字多长、第一遍先读到了什么,都不许让它没人
+  认领。对照永远是「同一页把布局名字换成一个不在词表里的名字」。
 - `OtherSubjectsTests`:反过来钉 —— 文章旁边的「热门文章」、回帖、侧栏不因此进来;几块摘要
   凑在一起再长,也顶不掉单独一篇文章。
 - `UntrustedSubjectTests`:页面上圈着的只是卡片时,不许拿卡片当主体把真正的正文剔掉。
 - `NothingStatedTests`:页面什么都没圈时,没有依据在几块之间取舍,那就一块都不丢。
 
-文字是现造的、每一句都不一样(`prose`):两遍结果是按「有多少是新的字」比的,重复同一句话
-在那道判据里不算数。
+文字是现造的、每一句都不一样(`prose`),断言靠每一段开头那个词认它在不在。
 """
 import hashlib
 import itertools
@@ -58,7 +58,7 @@ class Case(unittest.TestCase):
                          f'读到 {len(text)} 字')
 
 
-# 一篇文章的四段:长短不一,每一段单拿出来都够当一篇正文(够不上的小块按名字剔,那是剔噪本身)。
+# 一篇文章的四段:长短不一,每一段单拿出来都够当一篇正文(不够的那些在 `NamingChangesNothingTests`)。
 PARTS = (('ALPHA', 12), ('BRAVO', 9), ('CHARLIE', 30), ('DELTA', 8))
 EVERY = [tag for tag, _ in PARTS]
 
@@ -102,16 +102,35 @@ class EveryPartOfOneArticleTests(Case):
         self.assert_reads('<article>' + part('SHOWN', 30) + f'<div hidden="">{part("TAB", 10)}</div>'
                           + block('overflow-hidden', part('BOXED', 10)) + '</article>',
                           kept=('SHOWN', 'TAB', 'BOXED'))
+        # 同一件事,落在真要用第二遍结果的页面上:什么都没圈、旁边一块布局名字的容器比它长。
+        page = (f'<div class="post">{part("SHOWN", 30)}<div hidden="">{part("TAB", 10)}</div></div>'
+                + block('overflow-hidden', part('BOXED', 60)))
+        first = readable._extract(f'<html><body>{page}</body></html>', lenient=False)
+        self.assertTrue(first.wrapped and 'TAB' in first.text and 'BOXED' not in first.text)   # 前提
+        self.assert_reads(page, kept=('SHOWN', 'TAB', 'BOXED'))
 
     def test_what_disowns_itself_stays_out_even_inside_the_article(self):
-        # 反过来钉一边:评论、相关阅读、订阅框待在 `<article>` 里面也不是这篇文章;不够一段
-        # 正文的小块(分享条那一类)照旧按名字剔。
+        # 反过来钉一边:评论、相关阅读、订阅框待在 `<article>` 里面也不是这篇文章,多长都不是。
         for name, sentences in (('post-comments', 40), ('related-posts', 40),
-                                ('newsletter-signup', 40), ('share-toolbar', 4)):
+                                ('newsletter-signup', 40), ('author-card', 3)):
             with self.subTest(name):
                 self.assert_reads('<article>' + part('ESSAY', 30) + block('overflow-hidden', part('BOXED', 10))
                                   + block(name, part('OTHER', sentences)) + '</article>',
                                   kept=('ESSAY', 'BOXED'), left_out=('OTHER',))
+
+    def test_a_heap_of_links_in_the_article_is_still_dropped_by_name(self):
+        # 反过来钉一边:名字像外围、自己又是一堆链接的(分享条、标签串、翻页),在文章里面也照剔。
+        # 同一个名字底下装的是一句话时不剔 —— 名字只在内容也这么说的时候才算数。
+        links = ''.join(f'<a href="/s/{n}">Pass along item {n} to a friend</a> ' for n in range(8))
+        for name in ('share-toolbar', 'post-pagination', 'entry-footer', 'widget'):
+            with self.subTest(name):
+                self.assert_reads('<article>' + part('ESSAY', 30) + block(name, f'<span>More:</span> {links}')
+                                  + block(name, part('SAID', 2)) + '</article>',
+                                  kept=('ESSAY', 'SAID'), left_out=('Pass along',))
+        # 链接再多,里面夹着的字够一篇正文了就不是「一堆链接」:小块套小块,合起来过了线。
+        mixed = block('widget', f'{part("OUTER", 4)} {links * 3}' + block('overflow-hidden', part('INNER', 3)))
+        self.assert_reads('<article>' + part('ESSAY', 30) + mixed + '</article>',
+                          kept=('ESSAY', 'OUTER', 'INNER'))
 
 
 class NamingChangesNothingTests(Case):
@@ -141,6 +160,54 @@ class NamingChangesNothingTests(Case):
                 if got != want:                     # 不用 assertEqual:几万字的差异要算好几分钟
                     self.fail(f'叫布局名字时读到 {len(got)} 字,不叫时 {len(want)} 字;'
                               f'少了 {[tag for tag in ("LEAD", "BOXED0", "BOXED1", "BOXED2") if tag not in got]}')
+
+    @staticmethod
+    def essay(name: str, lead: int, parts: tuple, nest: int, around: bool, beside: int) -> str:
+        """一个 `<article>`:开头一段,后面几块**不够当一篇正文**的各套 `nest` 层叫 `name` 的容器。
+        `around` = 文章外面也包一层(第一遍连文章一起剔掉的那种);`beside` = 旁边一段没人圈的字。"""
+        body = f'<article><h1>Title of the essay</h1>{part("LEAD", lead)}'
+        for n, size in enumerate(parts):
+            piece = part(f'SHORT{n}', size)
+            for _ in range(nest):
+                piece = block(name, piece)
+            body += piece
+        body += '</article>'
+        if around:
+            body = block(name, body)
+        return body + (f'<div class="note">{part("NOTE", beside)}</div>' if beside else '')
+
+    def test_a_part_too_short_to_be_an_article_is_still_a_part_of_it(self):
+        # 文章里一句结论、一段警告套着布局名字:它短,可它是这篇文章的。一句约 70 字,
+        # 这里的每一块都在 `MIN_CHARS` 以下。
+        self.assertLess(len(prose('SHORT0', 5)), readable.MIN_CHARS)
+        shapes = list(itertools.product((8, 30), ((1,), (4,), (1, 2, 5), (3, 12)), (1, 2),
+                                        (False, True), (0, 9)))
+        plain = {shape: read(self.essay('box', *shape)) for shape in shapes}
+        for name, shape in itertools.product(LAYOUT, shapes):
+            with self.subTest(name=name, shape=shape):
+                got, want = read(self.essay(name, *shape)), plain[shape]
+                self.assertEqual([], [tag for tag in ('LEAD', *(f'SHORT{n}' for n in range(len(shape[1]))))
+                                      if tag not in want])
+                if got != want:
+                    self.fail(f'叫布局名字时读到 {len(got)} 字,不叫时 {len(want)} 字;'
+                              f'少了 {[tag for tag in ("LEAD", "SHORT0", "SHORT1", "SHORT2") if tag not in got]}')
+
+    def test_the_tag_carrying_the_layout_name_does_not_matter_either(self):
+        for tag, inner in (('section', '<p>{}</p>'), ('ul', '<li>{}</li>'), ('ol', '<li>{}</li>'),
+                           ('table', '<tr><td>{}</td></tr>'), ('figure', '<figcaption>{}</figcaption>')):
+            with self.subTest(tag):
+                short = f'<{tag} class="widget">{inner.format(prose("SHORT", 3))}</{tag}>'
+                self.assert_reads(f'<article>{part("LEAD", 20)}{short}</article>', kept=('LEAD', 'SHORT'))
+
+    def test_a_part_that_mostly_repeats_the_article_is_not_weighed_by_its_new_words(self):
+        # 这一块大半在复述前文的规程,只有最后一句是新的 —— 那一句正是要紧的例外。它算不算
+        # 文章的一块,看的是它在不在文章里,不是它带来多少没见过的字。
+        common = 'The recommended deployment procedure requires a staged rollout with continuous monitoring. '
+        for name, repeats in itertools.product(LAYOUT, (3, 8, 20)):
+            with self.subTest(name=name, repeats=repeats):
+                ending = common * repeats + 'EXCEPTION: never enable it for accounts in the middle of a migration.'
+                self.assert_reads(f'<article><h1>Rollout</h1><p>{prose("LEAD", 70)} {common * 8}</p>'
+                                  + block(name, f'<p>{ending}</p>') + '</article>', kept=('LEAD', 'EXCEPTION'))
 
     def test_replies_nested_in_the_article_do_not_outvote_it(self):
         # 回帖各是一个 `<article>`、套在文章里面,加起来比文章长:它们是这篇文章的评论,不是
@@ -197,6 +264,35 @@ class OtherSubjectsTests(Case):
                                 + block('sidebar', part('SIDE', 12))),
                           kept=('REAL',), left_out=('SIDE',))
 
+    def test_a_small_block_outside_the_article_is_still_dropped_by_name(self):
+        # 反过来钉一边:「多短都留」只对文章里面的成立。包着文章的那一层里、文章旁边的小侧栏照剔。
+        self.assert_reads(block('content-sidebar-wrap', f'<article>{part("REAL", 30)}</article>'
+                                + block('sidebar', part('SIDE', 3))) + block('page-footer', part('FOOT', 2)),
+                          kept=('REAL',), left_out=('SIDE', 'FOOT'))
+
+    def test_the_article_is_not_given_up_for_a_main_that_does_not_hold_it(self):
+        # 文章跟着包它的那一层被第一遍剔了,剩下的字正好待在一个 `<main>` 里:看上去像是「页面
+        # 把正文圈在了被剔的那块外面」,可被剔的就是页面圈出来的那篇文章。
+        self.assert_reads(f'<main>{part("INTRO", 8)}</main>'
+                          + block('widget', f'<article>{part("REAL", 30)}</article>'), kept=('REAL',))
+
+    def test_a_summary_that_repeats_half_the_article_does_not_stand_in_for_it(self):
+        # 文章上方一段看得见的摘要,复述了正文的前一大半;文章自己在布局名字的容器里。第一遍读到
+        # 的是摘要 —— 它跟主体说的话大半相同,可它不是藏着的那份整篇,是另一块。
+        told = prose('REAL', 30)
+        self.assert_reads(f'<div class="lede"><p>{prose("REAL", 17)}</p></div>'
+                          + block('overflow-hidden', f'<article><p>{told}</p><p>LASTWORD is here.</p></article>'),
+                          kept=('REAL', 'LASTWORD'))
+
+    def test_the_hidden_copy_is_weighed_against_the_article_not_against_what_surrounds_it(self):
+        # 流式渲染:藏着的那份就是文章的整份。包着渲染出来那份的那一层里还有一大段别的字 ——
+        # 第二遍读到的是文章连着那一大段,「大半是新字」;可主体说的话藏着的那份里都有,不换。
+        told = part('REAL', 8)
+        html = (f'<div hidden="" id="S:1">{told}</div>'
+                + block('app-sidebar-layout', f'<main><article><p>Log in to follow along</p>{told}</article></main>'
+                        f'<div class="feed">{part("ELSE", 40)}</div>'))
+        self.assert_reads(html, kept=('REAL',), left_out=('Log in', 'ELSE'))
+
     def test_junk_nested_in_a_small_block_does_not_make_it_a_body(self):
         # 不够当正文的小块,不因为里面还套着两个更小的就凑够了数:量的是剔完里面之后剩下的字。
         small = block('widget', part('SMALL', 5) + block('sidebar', part('JUNK1', 1)) + block('sidebar', part('JUNK2', 1)))
@@ -228,11 +324,35 @@ class UntrustedSubjectTests(Case):
         self.assert_reads(block('content-sidebar-wrap', f'<div class="entry">{part("REAL", 60)}</div>')
                           + block('widget featured', card('CARD', 12)), kept=('REAL',))
 
+    def test_a_part_of_the_main_is_not_lost_to_a_card_inside_it(self):
+        # 正文直接写在 `<main>` 里、后半截套着布局名字,`<main>` 里唯一圈起来的是一张卡片。第一遍
+        # 读到的是 `<main>` 剩下的那一半 —— 被剔的那一块是从这个圈**里面**剔走的,得复核。
+        self.assert_reads(f'<main>{part("LEAD", 30)}{card("CARD", 9)}'
+                          + block('overflow-hidden', part('REST', 60)) + '</main>', kept=('LEAD', 'REST'))
+
+    def test_what_the_second_pass_read_elsewhere_does_not_replace_the_first(self):
+        # 第二遍的结果只在它出自(或含着)被放行的那一层时才用。这里被放行的侧栏链接太多,拖得
+        # 整页打不上分,第二遍选中的只剩正文的前一半 —— 那不是「放回来之后读到的」,不许拿它换。
+        links = ''.join(f'<a href="/t/{n}">Trending story number {n} with a long headline</a> '
+                        for n in range(120))
+        page = (block('sidebar', links + card('CARD', 9))
+                + f'<div class="one">{part("LEAD", 20)}</div><div class="two">{part("TAIL", 18)}</div>')
+        again = readable._extract(f'<html><body>{page}</body></html>', lenient=True)
+        self.assertTrue(again.text and not again.wrapped and 'TAIL' not in again.text)         # 前提
+        self.assert_reads(page, kept=('LEAD', 'TAIL'))
+
     def test_a_teaser_too_short_to_be_an_article_vouches_for_nothing(self):
         # 侧栏里圈着的那张卡片不够当一篇正文:它不是主体,包着它的侧栏不因为它进来。
         self.assert_reads('<div class="page">' + f'<div class="post">{part("REAL", 40)}</div>'
                           + block('widget', f'{card("TEASER", 4)}{part("SIDE", 2)}') + '</div>',
                           kept=('REAL',), left_out=('TEASER', 'SIDE'))
+
+    def test_scraps_with_layout_names_do_not_add_up_to_a_subject(self):
+        # 一个 `<main>` 里只有一堆零碎的小块(议题页的元信息栏那一类),加起来够了数:它们凑不成
+        # 主体,也就不会因为「在主体里面」被留下来当正文。
+        scraps = ''.join(block(name, part(f'SCRAP{n}', 2))
+                         for n, name in enumerate(('sidebar-section', 'header-meta', 'widget', 'page-footer')))
+        self.assertEqual('', read(f'<main><h1>Issue 4521</h1>{scraps}</main>'))
 
     def test_a_body_the_first_pass_read_is_not_traded_for_cards(self):
         self.assert_reads(f'<div class="entry">{part("REAL", 30)}</div>' + block('widget', cards(8, 14)),
