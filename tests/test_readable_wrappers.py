@@ -87,12 +87,12 @@ class RealPageTests(unittest.TestCase):
         self.assertGreaterEqual(purity, 0.9)
         self.assertGreaterEqual(recall, 0.9)
 
-    def test_a_body_streamed_into_a_hidden_container_is_still_read(self):
-        # 流式渲染的站点把后到的正文放在 `<div hidden id="S:0">` 里、跟一句替换指令:读到的是
-        # 换上去之后的那一份,占位期间露着的替身不算(`tests/test_readable_stream.py`)。
-        purity, recall = measure(page('streamed_hidden_article'))
-        self.assertGreaterEqual(purity, 0.9)
-        self.assertGreaterEqual(recall, 0.9)
+    def test_a_body_streamed_into_a_hidden_container_is_not_confirmed(self):
+        # 分段加载的站点把后到的正文放在 `<div hidden id="S:0">` 里,等页面自带的脚本换到占位上。
+        # 换没换要浏览器跑过才知道:读到的字不算确认过的正文(`tests/test_readable_stream.py`)。
+        html = page('streamed_hidden_article')
+        self.assertIn('分段加载', readable.read(html).doubt)
+        self.assertEqual('', readable.extract(html))
 
     def test_a_page_whose_text_all_sits_in_a_hidden_block_stays_empty(self):
         self.assertEqual('', readable.extract(page('hidden_help')))

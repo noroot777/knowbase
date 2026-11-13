@@ -18,7 +18,7 @@
 - `UntrustedSubjectTests`:页面上圈着的只是卡片时,不许拿卡片当主体把真正的正文剔掉。
 - `NothingStatedTests`:页面什么都没圈时,没有依据在几块之间取舍,那就一块都不丢。
 
-藏着的那一段换掉谁(流式渲染)在 `tests/test_readable_stream.py`。
+分段加载、有一段内容还悬着的页面在 `tests/test_readable_stream.py`。
 
 文字是现造的、每一句都不一样(`prose`),断言靠每一段开头那个词认它在不在。
 """

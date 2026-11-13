@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup, NavigableString
 
 from kb.feeds.fetching import plain
 from kb.feeds.readable_size import markup_size
-from kb.feeds.readable_stream import settle
+from kb.feeds.readable_stream import pending
 
 # 页面大小上限。打分成本是 O(节点数 × 深度);真遇到超大页面宁可直接说「读不懂」,
 # 也不要把一轮同步卡在一次提取上。
@@ -245,6 +245,7 @@ _SHINGLE = 8
 _SAY_SCRAPS = '这一页的主要区域里只有零碎的小块，看不出哪一段是正文'
 _SAY_APART = '这一页圈出来的那一篇和读到的不是同一块，看不出哪一段是正文'
 _SAY_PART = '这一页圈出来的那一篇只读到了一部分，看不出哪一段是正文'
+_SAY_PENDING = '这一页的内容是分段加载的，露着的和藏着的各有一份，看不出哪一段是正文'
 
 
 def _adds(text: str, known: str) -> float:
@@ -606,9 +607,9 @@ class _Read(NamedTuple):
 
 def _extract(html: str, lenient: bool, hidden: bool = True) -> _Read:
     soup = BeautifulSoup(html, 'html.parser')
-    settle(soup, html)
-    if _too_deep(soup):                           # 量的是换完之后的树:几段浅的可以接成一棵深的
+    if _too_deep(soup):
         return _Read()
+    held = pending(soup)                          # 在剔东西之前问:占位和藏着的内容都还在树上
     wrapped, subject, scraps, said = _strip(soup, lenient, hidden)
     root = soup.find('body') or soup
     candidates = root.find_all(_CANDIDATE_TAGS)
@@ -648,6 +649,10 @@ def _extract(html: str, lenient: bool, hidden: bool = True) -> _Read:
     elif wrapped:
         circle = chosen if chosen.name in _SEMANTIC else chosen.find_parent(list(_SEMANTIC))
         wrapped = circle is None or circle.has_attr(_LOST) or circle.find(attrs={_LOST: True}) is not None
+    if held:
+        # 分段加载、有一段还悬着:树上同一个位置有两份内容,显示哪一份要浏览器跑过脚本才知道。
+        # 读到什么都不算确认过的正文,不在两份之间猜(见 `readable_stream`)。
+        doubt = _SAY_PENDING
     text = plain(str(chosen))
     why = '' if len(text) < MIN_CHARS else boilerplate_reason(text)
     if why or len(text) < MIN_CHARS:
