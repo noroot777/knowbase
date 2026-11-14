@@ -28,6 +28,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))          # repo 根,import kb 用
 
 import wikilib as W  # noqa: E402
+from kb import config  # noqa: E402
 
 
 def step_linkify(u: W.Universe) -> int:
@@ -74,12 +75,13 @@ def step_linkify(u: W.Universe) -> int:
 
 
 def step_pages(u: W.Universe) -> tuple[int, int]:
+    wiki = config.vault_root() / "wiki"
     for sub in set(W.KIND_DIR.values()) | {"concepts", "topics", "digest", "notes"}:
-        (W.VAULT / "wiki" / sub).mkdir(parents=True, exist_ok=True)
+        (wiki / sub).mkdir(parents=True, exist_ok=True)
     n_e = 0
     for k in u.page_keys:
         sub, name = u.page_file[k]
-        page = W.VAULT / "wiki" / sub / f"{name}.md"
+        page = wiki / sub / f"{name}.md"
         existing = page.read_text(encoding="utf-8") if page.exists() else None
         text = W.render_entity_page(u, k, existing)
         if existing != text:
@@ -87,7 +89,7 @@ def step_pages(u: W.Universe) -> tuple[int, int]:
             n_e += 1
     n_t = 0
     for t, fname in u.topic_file.items():
-        page = W.VAULT / "wiki" / "topics" / f"{fname}.md"
+        page = wiki / "topics" / f"{fname}.md"
         text = W.render_topic_page(u, t)
         if not page.exists() or page.read_text(encoding="utf-8") != text:
             page.write_text(text, encoding="utf-8")
@@ -97,6 +99,7 @@ def step_pages(u: W.Universe) -> tuple[int, int]:
 
 def step_digest(con, recent_days: int, model) -> list[str]:
     import wiki_digest as D
+    vault = config.vault_root()
     made = []
     today = date.today()
     for i in range(recent_days + 1):
@@ -108,13 +111,13 @@ def step_digest(con, recent_days: int, model) -> list[str]:
             "AND extracted_at IS NOT NULL", (W.SOURCE, dt + "%")).fetchone()[0]
         if n_docs == 0:
             continue
-        page = W.VAULT / "wiki" / "digest" / f"{dt}.md"
+        page = vault / "wiki" / "digest" / f"{dt}.md"
         if page.exists():
             import re
             m = re.search(r"^docs: (\d+)$", page.read_text(encoding="utf-8"), re.M)
             if m and int(m.group(1)) >= n_docs:
                 continue          # 无新文章,不重做
-        if D.build_digest(con, W.VAULT, dt, model):
+        if D.build_digest(con, vault, dt, model):
             made.append(dt)
     return made
 
@@ -179,7 +182,8 @@ def main():
         syn = step_synthesis(u, model, a.workers)
         print(f"synthesis: 更新 {len(syn)} 个实体 {syn[:8]}")
 
-    (W.VAULT / "index.md").write_text(W.render_index(u, W.VAULT), encoding="utf-8")
+    vault = config.vault_root()
+    (vault / "index.md").write_text(W.render_index(u, vault), encoding="utf-8")
     print("index: 已重渲染")
 
     since = (date.today() - timedelta(days=14)).isoformat()
@@ -195,7 +199,7 @@ def main():
     ) if x]
 
     if n_link or made or syn:
-        W.append_log(W.VAULT, "wiki",
+        W.append_log(vault, "wiki",
                      f"双链化 {n_link} 篇,digest {len(made)} 天,综合 {len(syn)} 实体")
     if fails:
         raise SystemExit("wiki_daily: " + ";".join(fails) + "(图谱未更新)")

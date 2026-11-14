@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wikilib as W  # noqa: E402
+from kb import config  # noqa: E402
 
 ENTITY_MIN_DOCS = 2
 TOPIC_MIN_DOCS = 3
@@ -88,7 +89,7 @@ def build_data(since: str):
 
     return {"nodes": nodes, "edges": edges,
             "meta": {"docs": len(win_docs), "since": since, "until": until,
-                     "vault": W.VAULT.name,
+                     "vault": config.vault_root().name,
                      "entities": len(keys), "topics": len(topics)}}
 
 
@@ -371,7 +372,7 @@ def main():
     # 纯滚动窗口:近 14 天,不钳制在 EPOCH
     default_since = (date.today() - timedelta(days=14)).isoformat()
     ap.add_argument("--since", default=default_since)
-    ap.add_argument("--out", default=str(W.VAULT / "graph.html"))
+    ap.add_argument("--out", default=str(config.vault_root() / "graph.html"))
     a = ap.parse_args()
     data = build_data(a.since)
     Path(a.out).write_text(

@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wikilib as W  # noqa: E402
+from kb import config  # noqa: E402
 
 PROMPT = """你是 AI 行业情报分析师。下面是 {date} 当天入库的 {n} 篇公众号文章的元数据。\
 写一份当日动态摘要,输出 markdown(不要代码围栏),不要逐条罗列所有文章。
@@ -110,7 +111,7 @@ def main():
         ap.error("需要 --date 或 --since/--until")
     con = W.connect_ro()
     model = a.model or W.llm_model()   # 整批定一次,免得中途改面板出现半批新半批旧
-    made = [d for d in dates if build_digest(con, W.VAULT, d, model)]
+    made = [d for d in dates if build_digest(con, config.vault_root(), d, model)]
     print(f"完成 {len(made)}/{len(dates)}(index 由 wiki_daily 统一重渲染)")
 
 

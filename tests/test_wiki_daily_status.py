@@ -36,6 +36,7 @@ import wiki_daily as WD  # noqa: E402
 # 的是它自己的全局名字,在 `pipeline_stages` 上 patch 拦不住 —— 那边只是按旧位置
 # 再导出一次,名字带的是绑定不是引用。实测形态:三处 patch 一个都没生效,
 # `calls` 空着,用例红在 `calls[-1]` 的 IndexError 上、指不到真原因。
+from kb import config  # noqa: E402
 from kb import pipeline_wiki_stages as PS  # noqa: E402
 
 OK = "import sys\nsys.exit(0)\n"
@@ -58,15 +59,18 @@ class WikiDailyExitTest(unittest.TestCase):
         (tmp / "build_catgraph.py").write_text(catgraph, encoding="utf-8")
         vault = tmp / "vault"
         vault.mkdir()
-        fake_w = SimpleNamespace(
+        # spec_set 到真 wikilib:桩不许有真模块上没有的名字 —— 手搓的假模块上
+        # 凭空有 VAULT,真模块早删了,wiki_daily 照旧用它也测不出来。
+        fake_w = mock.NonCallableMock(
+            spec_set=WD.W,
             connect_ro=lambda: None,
             Universe=lambda con: _FakeUniverse(),
-            VAULT=vault,
             render_index=lambda u, v: "# index\n",
             append_log=lambda *a: None,
         )
         out, err, code = io.StringIO(), io.StringIO(), None
-        with mock.patch.object(WD, "HERE", tmp), \
+        with config.sandbox(vault_root=vault), \
+                mock.patch.object(WD, "HERE", tmp), \
                 mock.patch.object(WD, "W", fake_w), \
                 mock.patch.object(WD, "step_pages", lambda u: (0, 0)), \
                 mock.patch.object(sys, "argv",
@@ -76,10 +80,12 @@ class WikiDailyExitTest(unittest.TestCase):
                 WD.main()
             except SystemExit as e:              # 非零退出走这儿
                 code = e.code
+        self.vault = vault
         return out.getvalue(), err.getvalue(), code
 
     def test_all_ok(self):
         out, _, code = self._run(OK, OK)
+        self.assertEqual((self.vault / "index.md").read_text(encoding="utf-8"), "# index\n")
         self.assertIsNone(code)
         self.assertIn("graph: ok", out)
         self.assertIn("catgraph: ok", out)

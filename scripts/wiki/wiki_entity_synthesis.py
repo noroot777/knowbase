@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wikilib as W  # noqa: E402
+from kb import config  # noqa: E402
 
 PROMPT = """你是知识库维护者。为实体「{name}」写一段「近期动态」综合,只依据下面 {n} 篇公众号文章的摘要与开头节选(时间范围 {window})。
 
@@ -41,7 +42,7 @@ PROMPT = """你是知识库维护者。为实体「{name}」写一段「近期�
 
 def body_excerpt(p: str, limit: int = 500) -> str:
     try:
-        text = (W.VAULT / p).read_text(encoding="utf-8")
+        text = (config.vault_root() / p).read_text(encoding="utf-8")
     except OSError:
         return ""
     m = re.match(r"^---\n.*?\n---\n", text, re.S)
@@ -67,7 +68,7 @@ def select_targets(u: W.Universe, window_days: int = 14, min_docs: int = 3,
                      key=lambda p: u.docs[p]["published"], reverse=True)
         if len(win) < min_docs:
             continue
-        page = W.VAULT / "wiki" / sub / f"{name}.md"
+        page = config.vault_root() / "wiki" / sub / f"{name}.md"
         if not page.exists():
             continue
         if not force:
@@ -110,7 +111,7 @@ def run_targets(u: W.Universe, targets: list[dict], model=None,
     with ThreadPoolExecutor(workers) as ex:
         done = [r for r in ex.map(work, targets) if r]
     if done:
-        W.append_log(W.VAULT, "synthesis", f"{len(done)} 个实体页近期动态({model})")
+        W.append_log(config.vault_root(), "synthesis", f"{len(done)} 个实体页近期动态({model})")
     return done
 
 
