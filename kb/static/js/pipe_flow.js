@@ -211,6 +211,8 @@ const pipeFlowHm = stamp => String(stamp || '').slice(11, 16);
 /** 「N 步有问题」那半句:有红就念,跟走到哪一步无关。 */
 function pipeFlowBad(st) { return st.issues ? `${st.issues} 步有问题` : ''; }
 const pipeFlowJoin = (...xs) => xs.filter(Boolean).join(' · ');
+/** 一步的说明可以有好几行:第一行是结论,后面一件事一行(`pipeDetailInto`)。只露一行的地方只取结论。 */
+const pipeDetailHead = detail => String(detail || '').split('\n')[0];
 
 function pipeFlowSub(model, node) {
   const t = model.plan?.times?.[node.key], st = node.state, bad = pipeFlowBad(st);

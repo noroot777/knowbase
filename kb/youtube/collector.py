@@ -12,7 +12,7 @@ from kb.pipeline_flow import halted
 from kb.pipeline_segments import note_retry_targets
 from kb.pipeline_state import _stage
 from kb.youtube import (candidate_metadata, diagnosis, discovery, login, media, notes,
-                        products, ranking, source_status, storage, sync_window, throttle)
+                        products, ranking, report, source_status, storage, sync_window, throttle)
 from kb.youtube.admission import TEMPORARY, UNDATED, calibrate, gate
 from kb.youtube.channels import config
 from kb.youtube.faults import local_fault, record_local
@@ -47,10 +47,11 @@ class _Told(RuntimeError):
 
 def save_failure(source, error, summary):
     """YouTube 这一侧交给主干共用出口的唯一入口:文本在这里先过 `_Told`。"""
-    previous = len(summary.get('notices', ()))
+    previous, failed = len(summary.get('notices', ())), len(summary['errors'])
     saved = _save_failure(source, _Told(error), summary)
     for notice in summary.get('notices', ())[previous:]:
         notice['source_id'] = source['id']
+    caused(summary, failed, error)
     return saved
 
 
@@ -63,9 +64,17 @@ def commit_listing(source):
     return changed.rowcount == 1
 
 
+def caused(summary, previous, error):
+    """给这一次新记下的失败条目配一句人话原因(`login.cause`);原文照旧留在 `reason`。"""
+    if said := login.cause(error, summary.get('browser', login.DEFAULT)):
+        for item in summary['errors'][previous:]:
+            item['cause'] = said
+
+
 def content_failure(source, error, summary):
     reason = diagnosis.shown(error, FAILURE_CAP)
     summary['errors'].append({'title': source['name'], 'reason': reason, 'url': source['url']})
+    caused(summary, len(summary['errors']) - 1, error)
     summary['failed_ids'].append(str(source['id']))
     summary['notices'].append({'source_id': source['id'], 'title': source['name'],
                                'reason': '视频处理未完成：' + reason})
@@ -151,9 +160,10 @@ def process(rows, settings, scope, summary, deadline):
             continue
         if summary['stopped'] or stopped() or time.monotonic() >= deadline:
             summary['stopped'] |= stopped()
-            summary['message'] = '视频处理已停止或时间预算用尽，未完成的内容留待下轮'
+            summary['message'] = report.budget_spent(summary['stopped'], policy['run_seconds'])
             for pending in chosen[position:]:
-                storage.update(pending['video_id'], state='deferred', reason=summary['message'])
+                storage.update(pending['video_id'], state='deferred',
+                               reason='视频处理已停止或时间预算用尽，未完成的内容留待下轮')
             break
         if notice := throttle.notice():
             # 这一轮已经有上游说了「请求过多」就不再探下一条。判据是本轮共享的熔断账
@@ -231,8 +241,8 @@ def process(rows, settings, scope, summary, deadline):
         except media.Interrupted as error:
             for pending in chosen[position:]:
                 storage.update(pending['video_id'], state='deferred', reason=str(error))
-            summary['message'] = str(error)
             summary['stopped'] |= stopped()
+            summary['message'] = report.budget_spent(summary['stopped'], policy['run_seconds'])
             break
         except throttle.NotAttempted as error:
             # 「这一次没发出去」不是这条视频的失败:不记 attempts、不推退避、不进「重试失败项」。
@@ -260,8 +270,7 @@ def process(rows, settings, scope, summary, deadline):
         summary['message'] = throttle.notice()
     if not ready and chosen:
         # 这句话不许盖掉已经写下的那条:「这一轮为什么停的」要先说,两件事并列、按因果排序。
-        summary['message'] += ('；' if summary['message'] else '') + \
-            '已完成轻量排名；入选视频待配置翻译和内容笔记模型：' + why
+        report.say(summary, '入选视频待配置翻译和内容笔记模型：' + why)
         summary['unconfigured'] = len({row['source_id'] for row in chosen})
     summary['admitted'] = attempts
     summary['video_minutes'] = round(spent / 60, 1)
@@ -362,7 +371,7 @@ def _round(scope):
     if not gateway['ready'] and pending:
         summary['message'] = gateway['message']
         summary['unconfigured'] = len(pending)
-        _stage('crawl', 'error', 'YouTube · ' + gateway['message'])
+        _stage('crawl', 'error', gateway['message'])
         with reg.db() as connection:
             connection.execute('INSERT INTO feed_runs(kind,started_at,finished_at,summary) VALUES(?,?,?,?)',
                                ('youtube', started, reg.now(), json.dumps(summary, ensure_ascii=False)))
@@ -489,7 +498,7 @@ def _round(scope):
     summary['timings']['processing_seconds'] = round(time.monotonic() - processing_started, 2)
     summary['stopped'] |= stopped()
     for notice in summary['notices']:
-        summary['message'] += ('；' if summary['message'] else '') + f"{notice['title']}：{notice['reason']}"
+        report.say(summary, f"{notice['title']}：{notice['reason']}")
     # 「取到了,但…」和「卡住了」分开说(口径见 `caution`)。这句话不许自称「取到了内容」:
     # 同一条警告在失败路上也要说,只说得住「请求发出去了」。
     # 同一个频道的同一档不说两遍:已经成了这个频道的失败结论(`walls`)的不再并列说;
@@ -499,8 +508,8 @@ def _round(scope):
         unsaid = {str(source_id) for source_id in ids} - set(summary.get('walls', {}).get(code, []))
         if not unsaid:
             continue
-        summary['message'] += ('；' if summary['message'] else '') + \
-            f"{len(unsaid)} 个频道这一轮发出过请求，" + login.cautioned(code, gateway['browser'])
+        report.say(summary, f"{report.channels(sources, unsaid)}这一轮发出过请求，" +
+                   login.cautioned(code, gateway['browser']))
     completed_sources = []
     for source in succeeded:
         try:
@@ -541,33 +550,20 @@ def _round(scope):
     # 同一个原因归并成一句带频道数的话,逐条明细照旧留在 errors 里。
     # 按真正出现的那一档说话:机器人验证、cookie 读不出来、登录失效的下一步完全不同。
     for code, ids in summary.get('walls', {}).items():
-        summary['message'] += ('；' if summary['message'] else '') + \
-            f"{len(set(ids))} 个频道卡在同一处：" + login.describe(code, gateway['browser'])
+        report.say(summary, f"{len(set(ids))} 个频道卡在同一处：" + login.describe(code, gateway['browser']))
     if summary['partial']:
-        summary['message'] += ('；' if summary['message'] else '') + \
-            f"{len(summary['partial'])} 个频道没列完（{summary['partial'][0]['reason']}）"
+        report.say(summary, f"{len(summary['partial'])} 个频道没列完（{summary['partial'][0]['reason']}）")
     if pending:
         # 按熔断账判,不按 `walls` 判:限流不一定有异常落进 `walls`。
-        summary['message'] += ('；撞上 429 后这一轮提前收手，' if throttle.tripped(throttle.YOUTUBE)
-                               else '；') + \
-            f'还有 {len(pending)} 个频道未轮到，留待下轮轻量检查'
+        report.say(summary, ('撞上 429 后这一轮提前收手，' if throttle.tripped(throttle.YOUTUBE) else '') +
+                   f'还有 {len(pending)} 个频道未轮到，留待下轮轻量检查')
     with reg.db() as connection:
         connection.execute('INSERT INTO feed_runs(kind,started_at,finished_at,summary) VALUES(?,?,?,?)',
                            ('youtube', started, reg.now(), json.dumps(summary, ensure_ascii=False)))
         connection.execute("DELETE FROM feed_runs WHERE kind='youtube' AND id NOT IN "
                            "(SELECT id FROM feed_runs WHERE kind='youtube' ORDER BY id DESC LIMIT 30)")
     note_retry_targets('youtube', summary['failed_ids'], reg.now())
-    message = (f"YouTube · 检查 {summary['checked']}/{len(sources)} 个频道，"
-               f"排名 {summary['ranked']} 条，处理 {summary['processed']} 条，入库 {summary['added']} 条")
-    timing, metadata = summary['timings'], summary['metadata']
-    message += (f"；列表发现 {timing['discovery_seconds']:g} 秒；元数据更新 {timing['metadata_seconds']:g} 秒"
-                f"（复用 {metadata['reused']} 条缓存，新查 {metadata['refreshed']} 条，"
-                f"待更新 {metadata['pending']} 条，失败 {metadata['failed']} 条）；"
-                f"视频深加工 {timing['processing_seconds']:g} 秒")
-    if summary['errors']:
-        message += f"；{len(summary['errors'])} 个频道处理失败，详情可重试"
-    if summary['message']:
-        message += '；' + summary['message']
+    message = report.progress(summary, len(sources))
     _stage('crawl', 'stopped' if summary['stopped'] else 'error' if summary['errors'] or summary.get('local_error') else 'ok',
            message, failures=summary['errors'])
     return summary

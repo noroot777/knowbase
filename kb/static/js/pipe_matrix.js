@@ -140,7 +140,8 @@ function pipeMatrixWhy(model, n) {
   for (const k of n.steps) {
     const st = pipeFlowStep(model, n, k);
     if (!pipeHasFailure(st)) continue;
-    const reason = String((st.failures || [])[0]?.reason || st.detail || '').slice(0, 40);
+    const first = (st.failures || [])[0];
+    const reason = String(first?.cause || first?.reason || pipeDetailHead(st.detail)).slice(0, 40);
     const text = `${STAGE_META[k]?.name || PIPE_FLOW_GENERATE.name}${reason ? '：' + reason : ''}`;
     return { text, sig: text.replace(/\d+/g, 'N') };
   }

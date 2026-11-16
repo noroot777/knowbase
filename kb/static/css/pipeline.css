@@ -50,6 +50,8 @@
 .pipe-stage[data-status=error] .pipe-stage-number { background: var(--warn-soft); color: var(--danger); }
 .pipe-stage h3 { font-size: 15px; font-weight: 650; line-height: 1.8; }
 .pipe-stage-detail { font-size: 13px; line-height: 1.7; margin-top: 5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* 第一行之后那几行(`pipeDetailInto`):一件事一行,不跟这一步的状态色走 */
+.pipe-stage-more { display: block; color: var(--ink-2); }
 .pipe-stage-status { font-size: 12px; font-weight: 600; color: var(--muted); padding-top: 4px; white-space: nowrap; }
 .pipe-stage[data-status=running] .pipe-stage-status { color: var(--brand); }
 .pipe-stage[data-status=error] .pipe-stage-status { color: var(--danger); }
@@ -68,6 +70,10 @@
 .pipe-failures .pipe-failure-head a:hover { color: var(--brand); text-decoration-color: currentColor; }
 .pipe-failures .pipe-failure-title { color: inherit; min-width: 0; }
 .pipe-failures .pipe-failure-acts { display: flex; gap: 14px; flex: none; }
+/* 有一句话原因时它是正文,工具原文收在「原文」底下 */
+.pipe-failures .pipe-failure-cause { color: var(--ink-2); }
+.pipe-failures .pipe-failure-raw { margin-top: 2px; font-size: 12px; }
+.pipe-failures .pipe-failure-raw summary { color: var(--muted); }
 .pipe-failure-capture { font-weight: 400; }
 /* 平时是普通的次要动作:一屏能列五十条明细,每条都挂一枚红字就成了满屏警告。
    真要按下去之前(hover / 键盘聚焦)才变红 —— 它删的东西回不来。 */

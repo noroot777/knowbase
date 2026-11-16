@@ -5,6 +5,7 @@ import sqlite3
 
 from kb.maintenance import LockBusy
 from kb.youtube.diagnosis import shown
+from kb.youtube.report import say
 
 
 STORAGE_ERRNOS = {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO, errno.EACCES,
@@ -38,7 +39,6 @@ def record_local(summary, error, source_ids=(), phase='读写'):
     previous = summary.get('local_error', '')
     if detail not in previous:
         summary['local_error'] = previous + ('；' if previous else '') + detail
-        summary['message'] = summary.get('message', '') + ('；' if summary.get('message') else '') + \
-            f'本机{phase}失败，成功结果未写入，下一轮重算：' + detail
+        say(summary, f'本机{phase}失败，成功结果未写入，下一轮重算：' + detail)
     identifiers = summary.setdefault('local_ids', [])
     identifiers.extend(str(source_id) for source_id in source_ids if str(source_id) not in identifiers)

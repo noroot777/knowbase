@@ -233,6 +233,12 @@ _CHALLENGE = ('challenge solving failed', 'challenge solver', 'only images are a
 #: 送去更新 yt-dlp、装 deno。只认 jsc 自己包的那一句:它只在取播放器失败时出现;光有
 #: `Download of … failed` 不算,取签名时间戳那一路非致命地也会这么报。
 _PLAYER = ('failed to load player for js challenge',)
+#: 网页根本没下下来、而且原因是网络:只认 yt-dlp 放弃那一句(`Unable to download …: <网络错误>`),
+#: 重试过一次又成了的那句 `Retrying` 不算 —— 那时这一轮的结论是别的东西。排在最末:上面每一档
+#: 都是更具体的说法。`HTTP Error 503` 这类服务端回了话的不算网络,照旧落 `unknown`。
+_UNREACHABLE = re.compile(r'unable to download (?:webpage|api page|json metadata)[^|]*?'
+                          r'(?:\bssl\b|_ssl\.c|timed out|connection (?:reset|refused|aborted)|'
+                          r'remote end closed|name resolution|nodename nor servname|network is unreachable)')
 _COOKIE = ('cookies database', 'failed to decrypt', 'unable to decrypt',
            'cannot decrypt', 'no key found', 'unable to open database',
            'dpapi', 'keyring', 'secretstorage', 'unsupported browser')
@@ -260,6 +266,7 @@ _MARKS = (
     ('not_logged_in', _WALL),
     ('player_unreachable', _PLAYER),
     ('js_challenge', _CHALLENGE),
+    ('unreachable', _UNREACHABLE),
 )
 
 #: `classify` 判得出来的那几档(不含 `unknown`):「已经判出来了」的唯一名单,归并层拿它当白名单。
@@ -274,7 +281,8 @@ def classify(text: str) -> str:
 def matched(text: str) -> list:
     """这段文本中了哪几档,按 `_MARKS` 的顺序。`classify` 取第一档,`beside` 要全部。"""
     lowered = str(text or '').lower()
-    matches = [code for code, marks in _MARKS if lowered and any(mark in lowered for mark in marks)]
+    matches = [code for code, marks in _MARKS if lowered and (
+        marks.search(lowered) if isinstance(marks, re.Pattern) else any(mark in lowered for mark in marks))]
     if 'cookie_unreadable' not in matches and any(
             re.search(r'\bcookies?\b', line) and any(mark in line for mark in _COOKIE_CONTEXTUAL)
             for line in lowered.splitlines()):
@@ -290,7 +298,7 @@ MESSAGES = {
     'yt_dlp_missing': '没有找到 yt-dlp。先在下面更新一次，或自行安装后重启服务。',
     'no_browser': '在常见位置没找到 {label} 的用户数据目录。确认装的是这个浏览器，或改选另一个。',
     'no_channel': '还没有启用的 YouTube 频道订阅，没有可以用来验证登录态的频道。先添加一个频道。',
-    'unreachable': '连不上 YouTube（这一步不需要登录态，所以先看网络和出口设置，不是登录的问题）。',
+    'unreachable': '连不上 YouTube：请求在网络上断了或超时，跟登录态无关。先看网络和出口设置，隔一会儿再试。',
     'cookie_unreadable': '读不出 {label} 的 cookie。macOS 可能要在钥匙串里放行；'
                          'Windows 上新版浏览器需要先完全退出浏览器再试；也可能该换一个 profile。',
     'not_logged_in': '{label} 里没有登录 YouTube，或那份登录态已经失效。'
@@ -346,10 +354,8 @@ CAUTIONS = {
     'bot_wall': '但 yt-dlp 同时报了机器人验证：这个出口已经被盯上，下一轮可能就过不去了。',
     'not_logged_in': '但 yt-dlp 同时报了登录态失效：真正用得上它的字幕和音频这一轮没验到。',
     # 不许说「只拿到元数据和字幕」(失败路上很可能一条字幕都没有),只说哪几步需要真实格式。
-    'player_unreachable': '但 yt-dlp 同时报了播放器脚本没下下来（连接超时或被中途掐断）：'
-                          '要真实音视频格式的那几步（下音频做本地转录）这一轮过不去；元数据和字幕'
-                          '不需要格式，不受这一道影响。这是到 YouTube 的网络不稳，不用更新 yt-dlp，'
-                          '也不用装 deno，下一轮通常就好。',
+    'player_unreachable': '但 yt-dlp 同时报了播放器脚本没下下来：这一轮下不了音频，元数据和字幕不受'
+                          '影响。是到 YouTube 的网络不稳，不用更新 yt-dlp 或装 deno，下一轮通常就好。',
     'js_challenge': '但 yt-dlp 同时报了那道 JS 挑战没解开：要真实音视频格式的那几步'
                     '（下音频做本地转录）过不去；元数据和字幕不需要格式，不受这一道影响。'
                     '在下面更新一次 yt-dlp 把解题脚本装上，'
@@ -374,6 +380,28 @@ def beside(conclusion: str, text: str) -> str:
     """
     muted = MUTED.get(conclusion, ())
     return next((code for code in matched(text) if code not in muted), '')
+
+
+#: 失败明细里那一条的原因,一句话。和 `MESSAGES` 分开写:那边是「检查登录态」的结论和「N 个频道
+#: 卡在同一处」后面那段,要把下一步说全;这边逐条挂在频道名下面,只说它为什么没成。认不出的档
+#: 不说(`cause` 返回空串),面板照旧只露原文。
+CAUSES = {
+    'cookie_unreadable': '读不出 {label} 里的 YouTube 登录态',
+    'rate_limited': 'YouTube 对本机出口限流了（429），等一段时间再试',
+    'bot_wall': 'YouTube 要求验证本机出口不是机器人',
+    'no_access': '视频本身不可访问（私有、会员专属或已下架）',
+    'not_logged_in': '{label} 里的 YouTube 登录态失效了',
+    'player_unreachable': '播放器脚本没下下来（网络不稳），下一轮通常就好',
+    'js_challenge': 'JS 挑战没解开，要在 YouTube 设置里更新一次 yt-dlp',
+    'unreachable': '连不上 YouTube（网络断了或超时），下一轮会自动再试',
+    CAPPED: 'yt-dlp 有一行输出超过了本机上限，没能读到',
+}
+
+
+def cause(error, spec: str) -> str:
+    """这条失败的一句话原因(`CAUSES`);分档只走 `coded` 一份口径。"""
+    wording = CAUSES.get(coded(error), '')
+    return wording.format(label=LABELS.get(browser_of(spec), spec)) if wording else ''
 
 
 def describe(code: str, spec: str) -> str:

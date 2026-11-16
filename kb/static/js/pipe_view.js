@@ -107,6 +107,20 @@ function initPipeStageRows() {
    它是接口出口按条目**此刻**所在的那一档标的(`kb/pipeline_capture.py`,和「问题与
    待办」同一份判据),不是那一轮记下的:旧记录里的也认得出,补成之后自己消失。
    排在「不再抓取」前面 —— 能补回来的先补,删是认了没有正文之后的事。         */
+/** 一步的说明按行排:第一行是结论,跟着这一步的状态色;后面一件事一行,常规正文色。 */
+function pipeDetailInto(el, text) {
+  if (el.dataset.text === text) return;
+  const [head, ...rest] = text.split('\n');
+  el.textContent = head;
+  if (rest.length) {
+    const more = document.createElement('span');
+    more.className = 'pipe-stage-more';
+    more.textContent = rest.join('\n');
+    el.append(more);
+  }
+  el.dataset.text = text;
+}
+
 function pipeFailureRow(f) {
   const title = esc(f.title || '未命名内容');
   const head = f.url
@@ -119,8 +133,12 @@ function pipeFailureRow(f) {
     ? `<button class="text-button pipe-failure-drop" data-drop="${esc(JSON.stringify(f.drop))}">不再抓取</button>`
     : '';
   const acts = capture || drop ? `<span class="pipe-failure-acts">${capture}${drop}</span>` : '';
-  return `<p><span class="pipe-failure-head"><span class="pipe-failure-title">${head}</span>${acts}</span>`
-    + `<span>${esc(f.reason || '')}</span></p>`;
+  // 有一句话原因时先说它,工具原文收起来;没有就照旧直接露原文。
+  const reason = f.cause
+    ? `<span class="pipe-failure-cause">${esc(f.cause)}</span>`
+      + (f.reason ? `<details class="pipe-failure-raw"><summary>原文</summary><span>${esc(f.reason)}</span></details>` : '')
+    : `<span>${esc(f.reason || '')}</span>`;
+  return `<p><span class="pipe-failure-head"><span class="pipe-failure-title">${head}</span>${acts}</span>${reason}</p>`;
 }
 // 事件委托挂在稳定的容器上:明细那几段 innerHTML 每轮轮询都可能重建,
 // 逐个按钮绑定会在重建的那一下全部丢掉。
@@ -213,7 +231,7 @@ function renderPipeState(s) {
     const took = flow.time(key);
     row.querySelector('.pipe-stage-status').innerHTML = esc(PIPE_STATUS[status] || '状态未知')
       + (took ? `<span>${esc(took)}</span>` : '');
-    row.querySelector('.pipe-stage-detail').textContent = st.detail || (s.running && status === 'pending' ? '前序步骤结束后自动开始' : '');
+    pipeDetailInto(row.querySelector('.pipe-stage-detail'), st.detail || (s.running && status === 'pending' ? '前序步骤结束后自动开始' : ''));
     const pending = row.querySelector('.pipe-stage-pending');
     // 待处理数说的是**此刻**,贴在被翻到的那一轮旁边就是一句谎话
     pending.hidden = s.running || !!viewing || pipePending[key] == null;

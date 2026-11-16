@@ -212,6 +212,15 @@
   `processing_seconds`,`metadata.reused` / `refreshed` / `pending` / `failed` / `ttl_seconds`),**不写
   进频道 `last_notice`**。进度分「频道列表」「元数据更新」「视频处理」三段报;候选数、列表条数和耗时上
   限不许说成成品数。
+- **最终进度行一件事一行**(`report.progress` / `report.say`):第一行是结论(没抓成的频道数排最前、
+  查了几个、入库几条),中间每条告警与待办各占一行,最后一行是统计。**不许再拿分号串成一段** —— 面板
+  只给第一行上状态色、折叠时只露第一行(`pipe_view.js` 的 `pipeDetailInto`、`pipe_flow.js` 的
+  `pipeDetailHead`),串成一段时「入库 7 条」和「1 个频道没抓成」会淹在几百字的红字里。`summary.message`
+  也按行存。
+- **失败明细逐条配一句人话原因**(`login.CAUSES` / `cause`,挂在 `collector.caused`,字段 `cause`):面板先
+  说它,工具原文收进「原文」;认不出原因的不配,照旧直接露原文。网络放弃那一句(`Unable to download …:
+  <SSL / 超时 / 连接被重置>`)单独一档 `unreachable`,排在 `_MARKS` 最末;只出现过 `Retrying` 的不算,
+  `HTTP Error 503` 这类服务端回了话的也不算。回归 `tests/test_youtube_report.py`。
 
 ### 元数据与候选(`admission` / `storage`)
 

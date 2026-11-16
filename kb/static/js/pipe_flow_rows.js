@@ -47,11 +47,11 @@ function pipeFlowSay(model, node) {
     if (node.kind === 'src' && f && !step) return pipeFlowJoin(bad, '抓取做完了，导出排在入库处理之后');
     if (!step) return pipeFlowJoin(bad, '运行中');
     const one = pipeFlowStep(model, node, step);
-    return pipeFlowJoin(bad, STAGE_META[step]?.name || PIPE_FLOW_GENERATE.name, one.detail || '运行中');
+    return pipeFlowJoin(bad, STAGE_META[step]?.name || PIPE_FLOW_GENERATE.name, pipeDetailHead(one.detail) || '运行中');
   }
   if (st.state === 'done') {
     const said = node.steps.map(k => pipeFlowStep(model, node, k)).filter(x => !bad || pipeHasFailure(x))
-      .map(x => x.detail).filter(Boolean);
+      .map(x => pipeDetailHead(x.detail)).filter(Boolean);
     return pipeFlowJoin(bad, ...said) || '已完成';
   }
   return pipeFlowSub(model, node);
