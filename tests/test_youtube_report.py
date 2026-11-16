@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from kb.collectors import FetchScope
 from kb.youtube import collector, discovery, login, report
-from kb.youtube.diagnosis import ToolFailure
+from kb.youtube.diagnosis import MODEL, ToolFailure
 from tests.youtube_fixture import YouTubeFixture
 
 #: 那一轮 Emergence AI 的原文(只摘警告与错误行,路径换成了 yt-dlp)。
@@ -67,14 +67,14 @@ class Lines(unittest.TestCase):
 
 
 class Causes(unittest.TestCase):
-    def test_a_network_give_up_is_unreachable(self):
-        self.assertEqual('unreachable', login.classify(GAVE_UP))
-        self.assertEqual('unreachable', login.classify(
+    def test_a_network_give_up_is_network_down(self):
+        self.assertEqual('network_down', login.classify(GAVE_UP))
+        self.assertEqual('network_down', login.classify(
             'ERROR: [youtube] c0J2ybA43eI: Unable to download API page: _ssl.c:999: The handshake '
             'operation timed out (caused by TransportError)'))
-        self.assertIn('连不上 YouTube', login.cause(ToolFailure('yt-dlp 执行失败', GAVE_UP, 'unreachable'), 'chrome'))
+        self.assertIn('连不上 YouTube', login.cause(ToolFailure('yt-dlp 执行失败', GAVE_UP, 'network_down'), 'chrome'))
 
-    def test_a_retried_hiccup_or_a_server_answer_is_not_unreachable(self):
+    def test_a_retried_hiccup_or_a_server_answer_is_not_network_down(self):
         """反过来钉一边:重试过一次又成了的、服务端回了 503 的,都不许说成「连不上」。"""
         retried = ('WARNING: [youtube:tab] _ssl.c:999: The handshake operation timed out. Retrying (1/1)... | '
                    'ERROR: [youtube] abc: Requested format is not available')
@@ -97,6 +97,51 @@ class Causes(unittest.TestCase):
         for code, text in login.CAUSES.items():
             with self.subTest(code=code):
                 self.assertNotIn('。', text.rstrip('。'), '原因要一句话说完')
+
+
+class Aggregated(unittest.TestCase):
+    """几条视频的失败合成频道那一条时(`collector.videos_failed`),原因按原始异常归并。
+
+    审查复现的两幕:先把异常裁成字符串再拼,模型配额的 429 会被重新判成「YouTube 限流」;长诊断里
+    决定性那句落在被裁掉的中段时,原因整个消失。
+    """
+
+    def channel_failure(self, errors):
+        summary = {'errors': [], 'failed_ids': [], 'notices': [], 'browser': 'chrome'}
+        shown, cause = collector.videos_failed(errors)
+        collector.content_failure({'id': 1, 'name': '频道', 'url': 'https://www.youtube.com/@x'},
+                                  shown, summary, cause)
+        return summary['errors'][0]
+
+    def test_a_model_quota_is_not_called_a_youtube_throttle(self):
+        failed = self.channel_failure([ToolFailure('模型调用失败：HTTP Error 429 quota exceeded', origin=MODEL)])
+        self.assertNotIn('cause', failed, '模型配额被说成 YouTube 限流了')
+        self.assertIn('quota exceeded', failed['reason'], '原文不许丢')
+
+    def test_the_verdict_survives_a_long_diagnostic(self):
+        long = ToolFailure('提取失败', 'start ' + 'a' * 1000 + ' Failed to load player for JS challenge: '
+                           'Download of x-main failed: The read operation timed out ' + 'b' * 1000 + ' end',
+                           'player_unreachable')
+        failed = self.channel_failure([long])
+        self.assertEqual(login.CAUSES['player_unreachable'], failed.get('cause'))
+        self.assertNotIn('Failed to load player', failed['reason'], '这一幕的前提是决定性那句被裁掉了')
+
+    def test_youtube_wins_over_the_model_when_both_failed(self):
+        """反过来钉一边:同一频道里一条撞了网络、一条是模型配额,原因照旧说得出来。"""
+        failed = self.channel_failure([ToolFailure('模型调用失败：HTTP Error 429', origin=MODEL),
+                                       ToolFailure('yt-dlp 执行失败', GAVE_UP, 'network_down')])
+        self.assertEqual(login.CAUSES['network_down'], failed.get('cause'))
+
+
+class CheckFallback(unittest.TestCase):
+    """「检查登录态」第一步的兜底 `unreachable` 只说没读到,不断言是网络断了:空频道、HTTP 500
+    都落这一档。"""
+
+    def test_the_fallback_does_not_claim_a_network_failure(self):
+        wording = login.describe('unreachable', 'chrome')
+        for claim in ('断了', '超时'):
+            self.assertNotIn(claim, wording)
+        self.assertIn('超时', login.describe('network_down', 'chrome'))
 
 
 class FromTheRound(YouTubeFixture):

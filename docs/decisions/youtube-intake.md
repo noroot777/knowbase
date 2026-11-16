@@ -73,13 +73,14 @@
 - **要让人装的运行时只有 deno**(`login.RUNTIME`):`--js-runtimes` 默认只启用 deno,`JS runtimes:` 印的
   是「启用且找得到」的,只装 node 的机器上就是 `none`。**也不替他启用别的**(未知开关会让 yt-dlp 当场
   退出,探测缓存错了每条路全断)。
-- **播放器脚本没下下来不归 JS 挑战那一档**(`login._PLAYER` → `player_unreachable`,在 `_MARKS` 里紧挨着
-  排在挑战前面)。出口一抖、`base.js` 那个请求断在网络上时,yt-dlp 照样接着报「n challenge solving
-  failed」「Only images are available」,还附一句让人检查 JS 运行时 —— 照挑战那档说话就是把人送去更新
-  yt-dlp、装 deno,而两样都好着。判据只认 jsc 自己包的那句 `Failed to load player for JS challenge`,
-  光有 `Download of … failed` 不算(取签名时间戳那一路非致命地也这么报)。**它跟挑战一样进
-  `AUTH_CODES`**:拆档只换说法,频道算不算失败、怎么归并不变。回归在 `test_youtube_challenge.py`
-  的 `ChallengeVerdict`。
+- **播放器脚本没加载成功不归 JS 挑战那一档**(`login._PLAYER`,在 `_MARKS` 里紧挨着排在挑战前面)。
+  `base.js` 那个请求失败时,yt-dlp 照样接着报「n challenge solving failed」「Only images are available」,
+  还附一句让人检查 JS 运行时 —— 照挑战那档说话就是把人送去装 deno,而它未必缺。判据只认 jsc 自己包的那句
+  `Failed to load player for JS challenge`,光有 `Download of … failed` 不算(取签名时间戳那一路非致命地也
+  这么报)。**那句后面跟着网络证据(`login._NETWORK`:超时、连接被掐断或拒绝、解析不出域名)才是
+  `player_unreachable`,说「网络不稳」;别的原因(404 之类)是 `player_failed`,只说没加载成功、不排除工具
+  这一侧**。两档都进 `AUTH_CODES`:拆档只换说法,频道算不算失败、怎么归并不变。回归在
+  `test_youtube_challenge.py` 的 `ChallengeVerdict`。
 - **能力探测每一项都是三态,判据是「那一行抬头印出来了没有」,不是退出码**(`challenge()` 返回
   `UNASKED` / `''` / 版本号,外加 `challenge_error`;不带 URL 的探测本身就退 2)。没有 yt-dlp、探测报
   错、超时、没有抬头都落未知;只印了一行时另一项照旧未知。**`local()`(不起子进程的快照)答不了也必须
@@ -218,9 +219,15 @@
   `pipeDetailHead`),串成一段时「入库 7 条」和「1 个频道没抓成」会淹在几百字的红字里。`summary.message`
   也按行存。
 - **失败明细逐条配一句人话原因**(`login.CAUSES` / `cause`,挂在 `collector.caused`,字段 `cause`):面板先
-  说它,工具原文收进「原文」;认不出原因的不配,照旧直接露原文。网络放弃那一句(`Unable to download …:
-  <SSL / 超时 / 连接被重置>`)单独一档 `unreachable`,排在 `_MARKS` 最末;只出现过 `Retrying` 的不算,
-  `HTTP Error 503` 这类服务端回了话的也不算。回归 `tests/test_youtube_report.py`。
+  说它,工具原文收进「原文」;认不出原因的不配,照旧直接露原文。
+  - **「是网络断了」只许凭证据说**,证据只有 `login._NETWORK` 一份:yt-dlp 放弃那一句(`Unable to download
+    …: <网络错误>`)是 `network_down`,排在 `_MARKS` 最末;只出现过 `Retrying` 的不算,`HTTP Error 503` 这类
+    服务端回了话的不算,证书校验失败也不算。**「检查登录态」第一步的兜底 `unreachable` 是另一档**:空频道、
+    HTTP 500 都落它,只说没读到、不断言原因。
+  - **原因按原始异常归并,不许从展示文本反推**(`collector.videos_failed`):候选处理和元数据那两段把原始
+    异常一路带到频道汇总,原文在这一刻才裁,分档走 `login.merge`。先裁成字符串再分类的话,模型配额的 429
+    会被判成 YouTube 限流,长诊断中段那句决定性的话也会被裁掉。
+  - 回归 `tests/test_youtube_report.py`。
 
 ### 元数据与候选(`admission` / `storage`)
 

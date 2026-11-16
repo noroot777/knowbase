@@ -71,13 +71,26 @@ def caused(summary, previous, error):
             item['cause'] = said
 
 
-def content_failure(source, error, summary):
+def content_failure(source, error, summary, cause=None):
+    """`error` 是给人看的那一份,`cause` 是分档用的那一份(缺省就是 `error` 自己)。几条视频的失败
+    拼成一条时两者分开(见 `videos_failed`)。"""
     reason = diagnosis.shown(error, FAILURE_CAP)
     summary['errors'].append({'title': source['name'], 'reason': reason, 'url': source['url']})
-    caused(summary, len(summary['errors']) - 1, error)
+    caused(summary, len(summary['errors']) - 1, cause or error)
     summary['failed_ids'].append(str(source['id']))
     summary['notices'].append({'source_id': source['id'], 'title': source['name'],
                                'reason': '视频处理未完成：' + reason})
+
+
+def videos_failed(errors):
+    """一个频道下几条视频的失败合成一条,返回(给人看的那一份, 分档用的那一份)。
+
+    `errors` 是原始异常,一直带着上游和分档走到这儿:原文在这一刻才裁(`login.evidence`),分档按
+    结构化失败归并(`login.merge`)。不许拿裁过、拼过的文本重新分类 —— 模型配额的 429 会被判成
+    YouTube 限流,长诊断中段那句决定性的话也会被裁掉。
+    """
+    shown = RuntimeError('；'.join(login.evidence(error, 500) for error in errors))
+    return shown, login.merge(RuntimeError(str(shown)), errors)
 
 
 def wall(summary, source_ids, error):
@@ -264,7 +277,7 @@ def process(rows, settings, scope, summary, deadline):
             throttle.caught(error)
             for source_id in affected:
                 # 展示用的那一份两头都留(`login.evidence`),别从一头裁。
-                failures.setdefault(source_id, []).append(login.evidence(error, 500))
+                failures.setdefault(source_id, []).append(error)
     # 撞在最后一条候选上时循环头没有下一次,那句话在这儿补上。
     if not summary['message']:
         summary['message'] = throttle.notice()
@@ -468,7 +481,7 @@ def _round(scope):
         for source_id, errors in prepared['source_errors'].items():
             for error in errors:
                 wall(summary, [source_id], error)
-                failures.setdefault(source_id, []).append(login.evidence(error, 500))
+                failures.setdefault(source_id, []).append(error)
         ranked = ranking.score(prepared['rows'], of(settings), scope)
         summary['ranked'] = len(ranked)
         processing_started = time.monotonic()
@@ -515,7 +528,8 @@ def _round(scope):
         try:
             rows = storage.rows([source['id']])
             if source['id'] in failures:
-                content_failure(source, RuntimeError('；'.join(failures[source['id']])), summary)
+                shown, cause = videos_failed(failures[source['id']])
+                content_failure(source, shown, summary, cause)
             outstanding = (summary['stopped'] or source['id'] in incomplete or source['id'] in failures or
                        str(source['id']) in summary.get('local_ids', []) or
                        any(not row['excluded'] and

@@ -86,7 +86,7 @@ class Classification(unittest.TestCase):
         self.assertEqual('not_logged_in', login.classify('ERROR: Please sign in to view this video'))
         # 这几档都是「一个出口、一次全中」,归并同因失败时按整个集合判。
         self.assertEqual({'not_logged_in', 'bot_wall', 'cookie_unreadable', 'rate_limited',
-                          'player_unreachable', 'js_challenge'}, set(login.AUTH_CODES))
+                          'player_unreachable', 'player_failed', 'js_challenge'}, set(login.AUTH_CODES))
         self.assertNotIn('no_access', login.AUTH_CODES, '单条没授权不是这一摊的事')
 
     def test_a_throttled_exit_is_not_a_bot_wall_and_not_a_login_problem(self):
@@ -129,7 +129,7 @@ class Classification(unittest.TestCase):
         """每一档的说明都要能单独读懂。**比值,不比有无。**"""
         codes = ('metadata_ok', 'yt_dlp_missing', 'no_browser', 'no_channel', 'unreachable',
                  'cookie_unreadable', 'not_logged_in', 'bot_wall', 'rate_limited', 'no_access',
-                 'player_unreachable', 'js_challenge', 'output_cap', 'unknown')
+                 'player_unreachable', 'player_failed', 'js_challenge', 'network_down', 'output_cap', 'unknown')
         self.assertEqual(set(codes), set(login.MESSAGES), '有档位没有自己的说明,或多了一档没人用')
         spoken = [login.describe(code, 'chrome') for code in codes]
         self.assertEqual(len(spoken), len(set(spoken)), '有两档说的是同一句话')

@@ -133,16 +133,25 @@ function pipeFailureRow(f) {
     ? `<button class="text-button pipe-failure-drop" data-drop="${esc(JSON.stringify(f.drop))}">不再抓取</button>`
     : '';
   const acts = capture || drop ? `<span class="pipe-failure-acts">${capture}${drop}</span>` : '';
-  // 有一句话原因时先说它,工具原文收起来;没有就照旧直接露原文。
+  // 有一句话原因时先说它,工具原文收起来;没有就照旧直接露原文。收起用按钮不用 `<details>`:
+  // 条目容器是 `<p>`,块级元素放进去会被浏览器把条目拆成两段。
   const reason = f.cause
     ? `<span class="pipe-failure-cause">${esc(f.cause)}</span>`
-      + (f.reason ? `<details class="pipe-failure-raw"><summary>原文</summary><span>${esc(f.reason)}</span></details>` : '')
+      + (f.reason ? `<button type="button" class="text-button pipe-failure-rawtoggle" aria-expanded="false">原文</button>`
+        + `<span class="pipe-failure-raw" hidden>${esc(f.reason)}</span>` : '')
     : `<span>${esc(f.reason || '')}</span>`;
   return `<p><span class="pipe-failure-head"><span class="pipe-failure-title">${head}</span>${acts}</span>${reason}</p>`;
 }
 // 事件委托挂在稳定的容器上:明细那几段 innerHTML 每轮轮询都可能重建,
 // 逐个按钮绑定会在重建的那一下全部丢掉。
 $('pipe-stages').addEventListener('click', e => {
+  const raw = e.target.closest('.pipe-failure-rawtoggle');
+  if (raw) {
+    const open = raw.getAttribute('aria-expanded') !== 'true';
+    raw.setAttribute('aria-expanded', String(open));
+    raw.nextElementSibling.hidden = !open;
+    return;
+  }
   const btn = e.target.closest('.pipe-failure-drop');
   if (btn) dropPipeFailure(btn);
   const capture = e.target.closest('.pipe-failure-capture');

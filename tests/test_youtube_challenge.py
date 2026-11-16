@@ -233,6 +233,14 @@ class ChallengeVerdict(unittest.TestCase):
                 self.assertNotIn('要装的是', wording, '又让人去装运行时了')
         self.assertEqual('bot_wall', login.classify(
             'ERROR: Sign in to confirm you are not a bot | ' + text), '机器人验证照旧排在它前面')
+        # 播放器没加载成功、但原文里没有网络证据(404 之类):不许说成网络不稳,也不许排除工具问题。
+        missing = text.replace('_ssl.c:999: The handshake operation timed out', 'HTTP Error 404: Not Found')
+        self.assertEqual('player_failed', login.classify(missing))
+        for wording in (login.describe('player_failed', 'chrome'), login.cautioned('player_failed', 'chrome'),
+                        login.CAUSES['player_failed']):
+            with self.subTest(wording=wording):
+                for claim in ('网络不稳', '超时', '掐断', '不是 yt-dlp'):
+                    self.assertNotIn(claim, wording)
         # 光有「某个文件没下下来」不算:取签名时间戳那一路非致命地也这么报,格式照旧齐全。
         self.assertEqual('unknown', login.classify(
             'WARNING: [youtube] Download of fad7e4e9-main failed: _ssl.c:999: The handshake operation timed out'))
