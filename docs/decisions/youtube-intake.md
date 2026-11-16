@@ -73,6 +73,13 @@
 - **要让人装的运行时只有 deno**(`login.RUNTIME`):`--js-runtimes` 默认只启用 deno,`JS runtimes:` 印的
   是「启用且找得到」的,只装 node 的机器上就是 `none`。**也不替他启用别的**(未知开关会让 yt-dlp 当场
   退出,探测缓存错了每条路全断)。
+- **播放器脚本没下下来不归 JS 挑战那一档**(`login._PLAYER` → `player_unreachable`,在 `_MARKS` 里紧挨着
+  排在挑战前面)。出口一抖、`base.js` 那个请求断在网络上时,yt-dlp 照样接着报「n challenge solving
+  failed」「Only images are available」,还附一句让人检查 JS 运行时 —— 照挑战那档说话就是把人送去更新
+  yt-dlp、装 deno,而两样都好着。判据只认 jsc 自己包的那句 `Failed to load player for JS challenge`,
+  光有 `Download of … failed` 不算(取签名时间戳那一路非致命地也这么报)。**它跟挑战一样进
+  `AUTH_CODES`**:拆档只换说法,频道算不算失败、怎么归并不变。回归在 `test_youtube_challenge.py`
+  的 `ChallengeVerdict`。
 - **能力探测每一项都是三态,判据是「那一行抬头印出来了没有」,不是退出码**(`challenge()` 返回
   `UNASKED` / `''` / 版本号,外加 `challenge_error`;不带 URL 的探测本身就退 2)。没有 yt-dlp、探测报
   错、超时、没有抬头都落未知;只印了一行时另一项照旧未知。**`local()`(不起子进程的快照)答不了也必须

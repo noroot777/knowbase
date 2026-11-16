@@ -227,6 +227,12 @@ RUNTIME = 'deno'
 #: 那几句话:光有「格式不可用」不算,那也可能是这条视频真的没有音轨。
 _CHALLENGE = ('challenge solving failed', 'challenge solver', 'only images are available',
               'jsc:', '[jsc]')
+#: 播放器脚本没下下来单独一档,排在挑战前面:yt-dlp 这时照样会接着报「n challenge solving
+#: failed」「Only images are available」,还附一句让人检查 JS 运行时,可解题脚本和 deno 都好着,
+#: 是那个 `base.js` 的请求在网络上断了(实测:握手超时、连接被中途掐断)。照挑战那档说话会把人
+#: 送去更新 yt-dlp、装 deno。只认 jsc 自己包的那一句:它只在取播放器失败时出现;光有
+#: `Download of … failed` 不算,取签名时间戳那一路非致命地也会这么报。
+_PLAYER = ('failed to load player for js challenge',)
 _COOKIE = ('cookies database', 'failed to decrypt', 'unable to decrypt',
            'cannot decrypt', 'no key found', 'unable to open database',
            'dpapi', 'keyring', 'secretstorage', 'unsupported browser')
@@ -243,7 +249,8 @@ def limited(text: str) -> bool:
 
 #: 分档只有这一张表:从上往下第一个中的说了算,顺序就是口径。cookie 读不出来最先判(后面的墙
 #: 都是它的下游),其次限流,再是机器人验证和「这一条没授权」(都不蕴含未登录),然后才是指向
-#: 登录态的那一组;挑战排最末(上面每一档都更靠前,还可能让挑战这一步根本跑不到)。
+#: 登录态的那一组;挑战排最末(上面每一档都更靠前,还可能让挑战这一步根本跑不到),紧挨在它
+#: 前面的是播放器脚本没下下来(那是挑战没解开的上游)。
 #: 「有哪几档」只许有这一份来源(`VERDICTS` 由它派生),不许另立第二份名单。
 _MARKS = (
     ('cookie_unreadable', _COOKIE),
@@ -251,6 +258,7 @@ _MARKS = (
     ('bot_wall', _BOT),
     ('no_access', _PRIVATE),
     ('not_logged_in', _WALL),
+    ('player_unreachable', _PLAYER),
     ('js_challenge', _CHALLENGE),
 )
 
@@ -302,6 +310,10 @@ MESSAGES = {
                     '解题脚本会跟着一起装上；运行时要装的是 deno —— '
                     'yt-dlp 支持好几个，但只有它默认启用，别的装了也不会被用上。'
                     '元数据和字幕不受这一道影响，受影响的是下音频做本地转录那一步。',
+    'player_unreachable': 'YouTube 的播放器脚本这一轮没下下来（连接超时或被中途掐断），'
+                          '那道 JS 挑战没法算，所以只拿到了预览图格式。这是本机到 YouTube 的网络'
+                          '不稳，不是 yt-dlp、解题脚本或 deno 的问题：原文里让人检查 JS 运行时的'
+                          '那句不用照做。隔一会儿再试通常就好；总是这样的话，先看网络和出口设置。',
     # 本机这一侧的档(`diagnosis.CAPPED`):原文里还混着 yt-dlp 自己的警告,这里要把话说死,
     # 否则人会照那几句去更新 yt-dlp、装 deno。
     CAPPED: 'yt-dlp 其实取到了东西，是 kb 本机给工具输出设的上限把那一行丢掉了：'
@@ -313,8 +325,10 @@ MESSAGES = {
 
 #: 「同一处卡住、会在每个频道上重复一遍」的那几档,归并同因失败时按这个集合判。
 #: 是 `VERDICTS` 的一个刻意的子集(`no_access` 逐条各不相同,不归并),不从它派生:
-#: 新加一档该不该整组归并要人判一次。
-AUTH_CODES = ('not_logged_in', 'bot_wall', 'cookie_unreadable', 'rate_limited', 'js_challenge')
+#: 新加一档该不该整组归并要人判一次。`player_unreachable` 进来:它是从 `js_challenge` 里拆出去
+#: 的上游,拆档只换说法,频道算不算失败、怎么归并和拆之前一样(网络一抖往往好几个频道一起中)。
+AUTH_CODES = ('not_logged_in', 'bot_wall', 'cookie_unreadable', 'rate_limited', 'player_unreachable',
+              'js_challenge')
 
 
 #: 「这一轮没能把 cookie 主库钉在 profile 一级」。不是 `classify` 算出来的档(说的是我们自己
@@ -332,6 +346,10 @@ CAUTIONS = {
     'bot_wall': '但 yt-dlp 同时报了机器人验证：这个出口已经被盯上，下一轮可能就过不去了。',
     'not_logged_in': '但 yt-dlp 同时报了登录态失效：真正用得上它的字幕和音频这一轮没验到。',
     # 不许说「只拿到元数据和字幕」(失败路上很可能一条字幕都没有),只说哪几步需要真实格式。
+    'player_unreachable': '但 yt-dlp 同时报了播放器脚本没下下来（连接超时或被中途掐断）：'
+                          '要真实音视频格式的那几步（下音频做本地转录）这一轮过不去；元数据和字幕'
+                          '不需要格式，不受这一道影响。这是到 YouTube 的网络不稳，不用更新 yt-dlp，'
+                          '也不用装 deno，下一轮通常就好。',
     'js_challenge': '但 yt-dlp 同时报了那道 JS 挑战没解开：要真实音视频格式的那几步'
                     '（下音频做本地转录）过不去；元数据和字幕不需要格式，不受这一道影响。'
                     '在下面更新一次 yt-dlp 把解题脚本装上，'

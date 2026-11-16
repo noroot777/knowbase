@@ -202,6 +202,41 @@ class ChallengeVerdict(unittest.TestCase):
                 self.assertEqual(expected, login.classify(
                     mark + ' WARNING: [jsc] challenge solver skipped. Only images are available'))
 
+    def test_an_unfetched_player_is_the_network_not_the_toolchain(self):
+        """**播放器脚本没下下来时,不许让人去更新 yt-dlp、装 deno。**
+
+        真机形态:同步那一轮出口在抖(同一轮别的频道报 SSL EOF / 握手超时),取 `base.js`
+        断在网络上,yt-dlp 接着报「n challenge solving failed」「Only images are available」,
+        还附一句让人检查 JS 运行时 —— 而本机解题脚本和 deno 都好着。下面是只让播放器那一个
+        请求失败、其余照常时 yt-dlp 2026.10.26 的原话(只摘警告行)。
+
+        反过来钉一边:解题脚本真没装上时照旧是挑战那一档(`test_the_challenge_shape_is_its_own_verdict`
+        那段原文),上游那几档照旧压过它。
+        """
+        text = ' | '.join((
+            'WARNING: [youtube] Download of fad7e4e9-main failed: _ssl.c:999: The handshake operation timed out',
+            'WARNING: [youtube] [jsc] Error solving n challenge request using "deno" provider: Failed to load '
+            'player for JS challenge: Download of fad7e4e9-main failed: _ssl.c:999: The handshake operation '
+            'timed out.',
+            'WARNING: [youtube] lNpDxKfBlf8: n challenge solving failed: Some formats may be missing. Ensure you '
+            'have a supported JavaScript runtime and challenge solver script distribution installed.',
+            'WARNING: Only images are available for download. use --list-formats to see them',
+            'WARNING: Requested format is not available'))
+        self.assertEqual('player_unreachable', login.classify(text))
+        self.assertEqual('player_unreachable', login.beside('', text))
+        self.assertIn('player_unreachable', login.AUTH_CODES, '拆档不许改掉频道算不算失败、怎么归并')
+        for label, wording in (('结论', login.describe('player_unreachable', 'chrome')),
+                               ('并列提醒', login.cautioned('player_unreachable', 'chrome'))):
+            with self.subTest(label):
+                self.assertIn('网络', wording)
+                self.assertNotIn('在下面更新', wording, '又让人去更新 yt-dlp 了')
+                self.assertNotIn('要装的是', wording, '又让人去装运行时了')
+        self.assertEqual('bot_wall', login.classify(
+            'ERROR: Sign in to confirm you are not a bot | ' + text), '机器人验证照旧排在它前面')
+        # 光有「某个文件没下下来」不算:取签名时间戳那一路非致命地也这么报,格式照旧齐全。
+        self.assertEqual('unknown', login.classify(
+            'WARNING: [youtube] Download of fad7e4e9-main failed: _ssl.c:999: The handshake operation timed out'))
+
     def test_the_verdict_merges_instead_of_repeating_itself(self):
         """一个出口、一次全中:48 个频道会一字不差各报一遍,所以它要进归并那个集合。"""
         self.assertIn('js_challenge', login.AUTH_CODES)
