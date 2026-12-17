@@ -156,12 +156,19 @@ class UnknownIsNotUnqualified(YouTubeFixture):
         self.assertIn('AI 相关', row['reason'])
 
     def test_calibrate_fills_what_is_unknown_and_leaves_facts_alone(self):
-        """校准补的是**未知**那几项;已经有的那几项不许被另一份事实来回换。"""
+        """校准补的是**未知**那几项;精确条目已经有的那几项不许被另一份事实来回换。
+
+        估算条目上的播放量不算事实:它是列表那一行给的约数(`windowed_discovery.lightweight`),
+        事实值一到就让位 —— 只验精确那一半的话,「约数被当成事实留下来」恒绿。
+        """
         metadata = {'upload_date': '20261025', 'view_count': 4200, 'description': 'An AI agent writes code'}
         unknown = {'title': 'T', 'description': '', 'views': 0, 'published': 'x', 'approximate': True}
         filled = admission.calibrate({'entry': unknown}, metadata)
         self.assertEqual(('An AI agent writes code', 4200), (filled['description'], filled['views']))
         self.assertEqual('2026-10-25', filled['published'][:10])
-        known = {**unknown, 'description': '精确发现带回来的简介', 'views': 77}
+        known = {**unknown, 'approximate': False, 'description': '精确发现带回来的简介', 'views': 77}
         kept = admission.calibrate({'entry': known}, metadata)
         self.assertEqual(('精确发现带回来的简介', 77), (kept['description'], kept['views']))
+        listed = {**known, 'approximate': True}
+        swapped = admission.calibrate({'entry': listed}, metadata)
+        self.assertEqual(('精确发现带回来的简介', 4200), (swapped['description'], swapped['views']))
