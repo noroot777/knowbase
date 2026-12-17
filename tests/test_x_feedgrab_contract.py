@@ -44,8 +44,8 @@ YESTERDAY = (datetime.now(SHANGHAI).date() - timedelta(days=1)).isoformat()
 # 假 feedgrab 的全部职责:照上游的规则把 PLAN 里那几条推文写到 OUTPUT_DIR 下,
 # 并照它的样子落一份**批量记录**、打一行收尾摘要 —— 「这一批里哪几条没抓下来」
 # 外部程序只在这两处说,退出码一律是 0(见 `x_feedgrab._incomplete`)。
-_CLI_SRC = '''#!@@PY@@
-# -*- coding: utf-8 -*-
+# 它本身不带 `#!`,由 `launcher()` 那层 `/bin/sh` 起(为什么见那里)。
+_CLI_SRC = '''# -*- coding: utf-8 -*-
 import json
 import os
 import pathlib
@@ -161,6 +161,17 @@ sys.exit(main())
 '''
 
 
+def launcher(python, script) -> str:
+    """假 feedgrab 的入口:一层 `/bin/sh`,把解释器和脚本**引好**再 exec。
+
+    不许把解释器路径直接写进 `#!` —— 内核在第一个空格处截断那一行,剩下的当成
+    参数,路径带空格的解释器(验收门禁的快照在 `~/Library/Application Support/`
+    下)就成了去找 `/Users/<me>/Library/Application`,exec 报 ENOENT、假程序一行
+    都没输出,下游一串断言全空。`#!` 行还有长度上限,深目录里的 venv 一样撞上。
+    """
+    return '#!/bin/sh\nexec %s "$@"\n' % shlex.join([str(python), str(script)])
+
+
 def tweet(id_='10001', handle='Example', title='一条真的动态',
           body='这条推文落在 status_author 子目录里。', **extra):
     return {'url': f'https://x.com/{handle}/status/{id_}', 'title': title,
@@ -178,14 +189,19 @@ class FeedgrabRound(ChannelBase):
         sessions.mkdir(parents=True, exist_ok=True)
         (sessions / 'twitter_cookies.json').write_text('{}')
 
+    def interpreter(self) -> str:
+        """假 feedgrab 用哪个 python 跑(它只用标准库)。"""
+        return sys.executable
+
     def cli(self, **plan) -> str:
         """落一个真能执行的假 feedgrab,并把它配成当前通道的可执行文件。"""
         plan_path = self.root / 'plan.json'
         plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding='utf-8')
+        script = self.root / 'fake-feedgrab.py'
+        script.write_text(_CLI_SRC.replace('@@PLAN@@', repr(str(plan_path))),
+                          encoding='utf-8')
         exe = self.root / 'fake-feedgrab'
-        exe.write_text(_CLI_SRC.replace('@@PY@@', sys.executable)
-                               .replace('@@PLAN@@', repr(str(plan_path))),
-                       encoding='utf-8')
+        exe.write_text(launcher(self.interpreter(), script), encoding='utf-8')
         exe.chmod(0o755)
         self.settings(x_channels.FEEDGRAB, x_feedgrab_bin=str(exe))
         return str(exe)
@@ -295,6 +311,34 @@ class RealOutputTreeTests(FeedgrabRound):
         summary = self.collect()
         self.assertEqual(1, len(summary['errors']))
         self.assertEqual(0, self.rows(s['id'])['total'])
+
+
+class SpacedInterpreterTests(FeedgrabRound):
+    """**解释器路径带空格时假 feedgrab 照样跑得起来。**
+
+    验收门禁在 `~/Library/Application Support/.../accept-gate-*.source/` 下的快照里
+    跑,`sys.executable` 带空格;夹具曾把它直接写进 `#!`,内核在空格处截断,这一族
+    十几个文件在门禁里整片红、在普通工作区里全绿(见 `launcher()`)。
+    """
+
+    def interpreter(self):
+        folder = self.root / 'Application Support' / 'venv bin'
+        folder.mkdir(parents=True)
+        python = folder / 'python'
+        python.symlink_to(sys.executable)
+        return str(python)
+
+    def test_the_fake_cli_runs_under_an_interpreter_path_with_spaces(self):
+        s = self.sub()
+        exe = self.cli(example={'display': 'Example Person', 'tweets': [tweet()]})
+        # 摆盘本身得真是那个形状:入口里起的就是带空格的那个解释器。
+        self.assertIn('Application Support/venv bin/python',
+                      Path(exe).read_text(encoding='utf-8'))
+        summary = self.collect()
+        self.assertEqual([], summary['errors'])
+        self.assertEqual(1, summary['added'])
+        self.assertEqual(['https://x.com/Example/status/10001'],
+                         [row['url'] for row in self.rows(s['id'])['items']])
 
 
 class PartialBatchTests(FeedgrabRound):
