@@ -22,6 +22,7 @@ yt-dlp,而用户早就是最新版。
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -322,10 +323,20 @@ class TheRealCallSite(YouTubeFixture):
         self.assertEqual('js_challenge', result.get('warning_code'))
 
 
+#: 特征是正则的那几档(要「那一句 + 网络证据」同时在场),特征串本身拼不出一句原话,各给一句
+#: 真机原话。以后再有一档改成正则而这里没补,`sample` 当场 KeyError,不会安静地少验一档。
+SPOKEN = {
+    'player_unreachable': 'WARNING: [youtube] [jsc] Error solving n challenge request using "deno" provider: '
+                          'Failed to load player for JS challenge: Download of fad7e4e9-main failed: '
+                          '_ssl.c:999: The handshake operation timed out.',
+}
+
+
 def sample(code):
     """一句**单独拿出来就判得出这一档**的原话(取那一档自己的特征串)。"""
     marks = dict(login._MARKS)[code]
-    return next('WARNING: ' + mark for mark in marks if login.classify('WARNING: ' + mark) == code)
+    said = [SPOKEN[code]] if isinstance(marks, re.Pattern) else ['WARNING: ' + mark for mark in marks]
+    return next(line for line in said if login.classify(line) == code)
 
 
 class EveryWarningSurvivesEveryConclusion(unittest.TestCase):

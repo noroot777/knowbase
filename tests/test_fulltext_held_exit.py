@@ -12,6 +12,7 @@
 硬约束在 `docs/decisions/fulltext.md` 第一节。
 """
 import hashlib
+import shlex
 import subprocess
 import sys
 import unittest
@@ -219,17 +220,27 @@ class ShellEntryTests(HeldExitCase):
     FAKE_PY = '#!/bin/sh\necho COLLECTOR-PY-WAS-PICKED >&2\nexit 1\n'
 
     def layout(self):
-        """临时项目根:真的 `kb.sh`,真的脚本和包,假的采集器环境。"""
+        """临时项目根:真的 `kb.sh`,真的脚本和包,假的采集器环境。
+
+        项目环境的解释器**就是正在跑这条用例的那一个**,不软链仓库根下的 `.venv`:用别处
+        的解释器跑一个没建 venv 的检出(worktree 借主检出的 venv)时,那个软链是悬空的,
+        `kb.sh` 退到 `uv run`,而这里的 PATH 里没有 uv —— 两条用例只在那种起法下红。
+        """
         root = self.root / 'proj'
         (root / 'collector/.venv/bin').mkdir(parents=True)
+        (root / '.venv/bin').mkdir(parents=True)
         (root / 'kb.sh').write_bytes((ROOT / 'kb.sh').read_bytes())
         (root / 'kb.sh').chmod(0o755)
         # 整个目录软链过来(不是逐个拷):所以 `kb.sh` 顶层 source 的那些文件天然
         # 都在,这一处**不需要** `tests/kb_sh_fixture.install()`,也不该用它 ——
         # 往软链里写就写进了真仓库。前提是被 source 的东西都在 `scripts/` 下,
         # 那条前提钉在 `tests/test_kb_sh_fixture.py`。
-        for name in ('kb', 'scripts', '.venv'):
+        for name in ('kb', 'scripts'):
             (root / name).symlink_to(ROOT / name)
+        # 入口包一层 `/bin/sh` 再 exec:解释器路径可能带空格,直接写进 `#!` 会在空格处截断。
+        own = root / '.venv/bin/python'
+        own.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        own.chmod(0o755)
         fake = root / 'collector/.venv/bin/python'
         fake.write_text(self.FAKE_PY)
         fake.chmod(0o755)

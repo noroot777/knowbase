@@ -305,11 +305,12 @@ def _fail(key: str, error: Exception, seen: tuple[str, str]) -> bool:
     服务停多久、参数错多少轮都不会把内容推出队列;留一次而不是零次,因为「失败过」全仓按
     `translate_tries>0` 认。
     """
-    tries = 'translate_tries+1' if about_the_item(error) else 'max(translate_tries,1)'
+    # 两种计法用绑定参数选,不往 SET 里插值:插出来的 SET 列表 `test_link_body_entries` 看不见。
     with reg.db() as c:
-        cur = c.execute(f'UPDATE feed_items SET translate_error=?,translate_tries={tries}'
+        cur = c.execute('UPDATE feed_items SET translate_error=?,translate_tries='
+                        'CASE WHEN ? THEN translate_tries+1 ELSE max(translate_tries,1) END'
                         ' WHERE key=? AND title=? AND body=?',
-                        (str(error)[:600] or type(error).__name__, key, *seen))
+                        (str(error)[:600] or type(error).__name__, about_the_item(error), key, *seen))
         return bool(cur.rowcount)
 
 

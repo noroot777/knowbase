@@ -126,6 +126,7 @@ class DiagnosticEvidence(YouTubeFixture):
         超时 —— 结论只按后一条异常算,面板上只剩「yt-dlp 报了一个没能归类的错误」,
         先前那件事一个字都没有,人去查网络而根因是这一轮压根没带上登录态。
         **两件事并列**:这一步为什么没成照旧说(`code` 不许被警告顶掉),警告另挂一行。
+        那次超时是 yt-dlp 放弃取网页的原话,按网络证据归 `network_down`(`login._NETWORK_DOWN`)。
         """
         with self.staged(listing=[COOKIE], probing=['ERROR: Unable to download webpage: timed out'],
                          probing_code=1):
@@ -133,7 +134,7 @@ class DiagnosticEvidence(YouTubeFixture):
         self.assertEqual('cookie_unreadable', result.get('warning_code'), result)
         self.assertIn('没带上登录态', result.get('warning', ''))
         self.assertEqual(False, result['ready'], '警告不许把失败说成通过')
-        self.assertEqual('unknown', result['code'], '这一步为什么没成被警告顶掉了')
+        self.assertEqual('network_down', result['code'], '这一步为什么没成被警告顶掉了')
         self.assertIn('timed out', result.get('detail', ''), '失败自己的原文是人唯一的线索')
 
     def test_a_clean_success_invents_no_warning(self):
