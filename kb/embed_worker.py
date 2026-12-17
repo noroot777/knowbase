@@ -19,10 +19,47 @@ _LEN = struct.Struct("<I")
 
 # 一批的注意力张量约 B × heads × L² × 4 字节,而 MPS 对单个 buffer 有上限,长文本混进
 # 满批会直接 RuntimeError: Invalid buffer size。所以按 B × L² 控预算动态缩批。
-# 长度用字符数估:只会偏保守(批切得更小),不会漏判。
-# 预算大小直接决定峰值内存(MPS 的显存池会涨到见过的最大批次那个规模),
 # 取值见 kb/config.py 的 EMBED_BATCH_BUDGET。
 _BATCH_BUDGET = EMBED_BATCH_BUDGET
+
+# MPS 后端每见到一种新的 (B, L) 输入形状,就缓存一份计算图连同它的缓冲区,永不释放
+# (`empty_cache` 收不回,再遇到同一形状不再涨)。按实际长度补齐的话,一次积压几千个
+# chunk 就是上千种形状,显存一路涨到撑爆。所以形状只许取自一个有限集合:
+# L 向上取到这条阶梯上的某一档再补齐,B 只取 2 的幂。
+_LEN_LADDER = (64, 128, 192, 256, 320, 384, 512, 640, 768,
+               1024, 1280, 1536, 2048, 3072, 4096, 6144, 8192)
+# 每批最多这么多 token(B × L)。单个形状缓存的大小跟它成正比,这一道把全部形状都
+# 碰一遍的上限从 ~14 GB 压到 ~10 GB,速度只慢一成多。
+_BATCH_TOKENS = 4096
+
+
+def _plan(lengths: list[int], batch_size: int,
+          max_len: int) -> list[tuple[int, list[int]]]:
+    """把各条的 token 长度排成若干批,返回 [(补齐到的长度, 下标列表), ...]。
+
+    每批的形状都落在有限集合里:长度是阶梯上的一档(封顶 max_len),条数是 2 的幂。
+    同一档里凑不满一整批的零头按二进制拆(13 → 8+4+1),不拿重复文本凑数。
+    """
+    ladder = [x for x in _LEN_LADDER if x < max_len] + [max_len]
+    buckets: dict[int, list[int]] = {}
+    for i, n in enumerate(lengths):
+        pad = next((x for x in ladder if x >= n), max_len)
+        buckets.setdefault(pad, []).append(i)
+    out = []
+    # 长的先编:一批里最占内存的先碰,出问题早暴露
+    for pad in sorted(buckets, reverse=True):
+        idx = buckets[pad]
+        cap = max(1, min(batch_size, _BATCH_BUDGET // (pad * pad),
+                         _BATCH_TOKENS // pad))
+        cap = 1 << (cap.bit_length() - 1)
+        k = 0
+        while k < len(idx):
+            n = cap
+            while n > len(idx) - k:
+                n //= 2
+            out.append((pad, idx[k:k + n]))
+            k += n
+    return out
 
 
 def _read_exactly(f, n: int) -> bytes | None:
@@ -62,20 +99,20 @@ def _load_model():
 def _encode(model, texts: list[str], batch_size: int):
     """返回 (n, dim, float32 裸字节)。"""
     import numpy as np
-    # 按长度降序分批,批内长度接近 → padding 浪费小,且批首即批内最长,
-    # 可以直接用它估这一批的显存规模
-    order = sorted(range(len(texts)), key=lambda i: len(texts[i]), reverse=True)
+    max_len = model.max_seq_length
+    # 用模型自己的分词器量真实长度(含首尾特殊 token、按同一上限截断),和 encode 里
+    # 那一遍分词同口径 —— 量短了的话,下面按档补齐时会把超出的部分静默截掉。
+    lengths = [len(ids) for ids in model.tokenizer(
+        texts, truncation=True, max_length=max_len)["input_ids"]]
     out: list = [None] * len(texts)
-    i = 0
-    while i < len(order):
-        longest = max(len(texts[order[i]]), 1)
-        n = max(1, min(batch_size, _BATCH_BUDGET // (longest * longest)))
-        idx = order[i:i + n]
+    for pad, idx in _plan(lengths, batch_size, max_len):
+        # padding 有 attention mask 遮着,补到哪一档向量都不变(实测余弦 ≥ 0.9999997)
         vecs = model.encode([texts[j] for j in idx], batch_size=len(idx),
-                            normalize_embeddings=True)
+                            normalize_embeddings=True,
+                            processing_kwargs={"text": {"padding": "max_length",
+                                                        "max_length": pad}})
         for j, v in zip(idx, vecs):
             out[j] = v
-        i += n
     arr = np.asarray(out, dtype=np.float32)
     return arr.shape[0], arr.shape[1], arr.tobytes()
 

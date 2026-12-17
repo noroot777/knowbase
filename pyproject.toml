@@ -7,7 +7,7 @@ dependencies = [
     "pyyaml>=6.0",
     "jieba>=0.42",
     "sqlite-vec>=0.1.6",
-    "sentence-transformers>=3.0",
+    "sentence-transformers>=5.6",  # encode(processing_kwargs=...)
     "fastapi>=0.115",
     "uvicorn>=0.30",
     "mcp>=1.2",

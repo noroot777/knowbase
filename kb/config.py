@@ -90,8 +90,8 @@ EMBEDDING_DIM = 1024
 EMBED_IDLE_SECONDS = int(os.environ.get("KB_EMBED_IDLE_SECONDS", "600"))
 # 应急开关:置 1 退回「模型加载在本进程」,代价是这个进程的内存再也降不下来。
 EMBED_IN_PROCESS = os.environ.get("KB_EMBED_IN_PROCESS", "") == "1"
-# 一批编码的「B × 字符数²」预算,决定批量索引的峰值内存(单位是 B×L² 的乘积)。
-# 8×768² 是内存/速度曲线的拐点;只在长 chunk 上收紧批次。
+# 一批编码的「B × token 数²」预算,管的是注意力张量那一笔(单位是 B×L² 的乘积)。
+# 8×768² 是内存/速度曲线的拐点;只在长 chunk 上收紧批次。形状收拢见 kb/embed_worker.py。
 EMBED_BATCH_BUDGET = int(os.environ.get("KB_EMBED_BATCH_BUDGET",
                                         str(8 * 768 * 768)))
 # 单次编码请求最多等多久。防的是 worker 卡死:父进程会攥着锁,搜索和索引一起冻住。
